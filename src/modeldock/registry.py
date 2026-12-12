@@ -100,6 +100,16 @@ class LiteLLMConfig:
         os.chmod(temporary, mode)
         os.replace(temporary, self.path)
 
+    def model_entries(self) -> dict[str, dict[str, Any]]:
+        """Return model-list metadata without modifying the LiteLLM config."""
+        value = self._load()
+        entries: dict[str, dict[str, Any]] = {}
+        for row in value["model_list"]:
+            if not isinstance(row, dict) or not isinstance(row.get("model_name"), str):
+                continue
+            entries[row["model_name"]] = row
+        return entries
+
     @staticmethod
     def _changed_paths(before: Any, after: Any, prefix: str = "") -> list[str]:
         if isinstance(before, dict) and isinstance(after, dict):

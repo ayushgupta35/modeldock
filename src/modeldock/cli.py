@@ -13,6 +13,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .errors import ModelDockError
+from .catalog import (
+    _catalog_model_ids,
+    catalog_rows,
+    sync_client_catalogs,
+)
 from .http import (
     ServiceEndpoints,
     chat,
@@ -24,7 +29,7 @@ from .http import (
     ollama_show,
     ollama_tags,
 )
-from .onboarding import configure_clients, run_setup
+from .onboarding import HERMES_CONFIG, OPENCODE_CONFIG, configure_clients, run_setup
 from .registry import LiteLLMConfig, ModelRegistry, RouteStore
 from .runtime import RuntimePaths, resolve_runtime_dir
 from .sources import ModelSource, download_hf, hf_resolve_url
@@ -68,6 +73,78 @@ def _print(value: Any, as_json: bool) -> None:
         return
     for item in value:
         print(item)
+
+
+def _print_models(rows: list[dict[str, Any]], filter_name: str, as_json: bool) -> None:
+    if as_json:
+        _print({"filter": filter_name, "count": len(rows), "models": rows}, True)
+        return
+    print(f"Model catalog ({filter_name})")
+    if not rows:
+        print("No models found.")
+        return
+    print("ID\tSOURCE\tPROVIDER\tSTATUS")
+    for row in rows:
+        print(
+            "\t".join(
+                str(row.get(key, "unknown"))
+                for key in ("id", "source", "provider", "status")
+            )
+        )
+
+
+def _cmd_models(
+    args: argparse.Namespace,
+    paths: RuntimePaths,
+    endpoints: ServiceEndpoints,
+    registry: ModelRegistry,
+    as_json: bool,
+) -> int:
+    if args.local:
+        local = ollama_tags(endpoints)
+        rows = catalog_rows([], local, registry.list())
+        _print_models(rows, "local", as_json)
+        return 0
+
+    lite = lite_models(endpoints, paths)
+    local = ollama_tags(endpoints)
+    config_entries = LiteLLMConfig(paths.config).model_entries()
+    rows = catalog_rows(lite, local, registry.list(), config_entries)
+    filter_name = "cloud" if args.cloud else "all"
+    if args.cloud:
+        rows = [row for row in rows if row.get("source") == "cloud"]
+    _print_models(rows, filter_name, as_json)
+    return 0
+
+
+def _cmd_catalog_sync(
+    args: argparse.Namespace,
+    paths: RuntimePaths,
+    endpoints: ServiceEndpoints,
+    as_json: bool,
+) -> int:
+    lite = lite_models(endpoints, paths)
+    model_ids = _catalog_model_ids(lite)
+    clients = (
+        ["opencode", "hermes", "claude", "cline"]
+        if args.client == "all"
+        else [args.client]
+    )
+    result = sync_client_catalogs(
+        clients,
+        model_ids,
+        opencode_path=Path(args.opencode_path).expanduser() if args.opencode_path else OPENCODE_CONFIG,
+        hermes_path=Path(args.hermes_path).expanduser() if args.hermes_path else HERMES_CONFIG,
+        dry_run=args.dry_run,
+    )
+    result["catalog"] = {
+        "authenticated": True,
+        "model_count": len(model_ids),
+        "model_ids": model_ids,
+        "source": "LiteLLM /v1/models",
+    }
+    _print(result, as_json)
+    return 0
 
 
 def _model_test(
@@ -393,6 +470,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     sub.add_parser("doctor", help="check runtime, services, and credential presence")
     sub.add_parser("status", help="show service and ModelDock state")
+    models = sub.add_parser("models", help="show the LiteLLM and local model catalogs")
+    model_filter = models.add_mutually_exclusive_group()
+    model_filter.add_argument("--all", action="store_true", help="show LiteLLM and local Ollama models")
+    model_filter.add_argument("--local", action="store_true", help="show local Ollama/runtime models only")
+    model_filter.add_argument("--cloud", action="store_true", help="show confirmed cloud-backed LiteLLM models only")
+    models.add_argument("--json", dest="command_json", action="store_true", help="emit machine-readable JSON")
     model = sub.add_parser("model", help="manage model sources and registrations")
     model_sub = model.add_subparsers(dest="model_command", required=True)
     model_sub.add_parser("list", help="list registered and discoverable models")
@@ -433,6 +516,19 @@ def _parser() -> argparse.ArgumentParser:
     cache = sub.add_parser("cache", help="manage safe local cache metadata")
     cache_sub = cache.add_subparsers(dest="cache_command", required=True)
     cache_sub.add_parser("clear", help="clear ModelDock cache files only")
+    catalog = sub.add_parser("catalog", help="synchronize authenticated model catalogs")
+    catalog_sub = catalog.add_subparsers(dest="catalog_command", required=True)
+    sync = catalog_sub.add_parser("sync", help="add missing LiteLLM models to supported client catalogs")
+    sync.add_argument(
+        "--client",
+        choices=["all", "opencode", "hermes", "claude", "cline"],
+        default="all",
+        help="client catalog to reconcile (default: all)",
+    )
+    sync.add_argument("--opencode-path", help="OpenCode JSON path")
+    sync.add_argument("--hermes-path", help="Hermes YAML path")
+    sync.add_argument("--dry-run", action="store_true", help="show changes without writing client files")
+    sync.add_argument("--json", dest="command_json", action="store_true", help="emit machine-readable JSON")
     client = sub.add_parser("client", help="configure supported client integrations")
     client_sub = client.add_subparsers(dest="client_command", required=True)
     configure = client_sub.add_parser("configure", help="configure clients additively and safely")
@@ -484,35 +580,44 @@ def main(argv: list[str] | None = None) -> int:
     )
     registry = ModelRegistry(paths)
     routes = RouteStore(paths)
+    output_json = args.json or getattr(args, "command_json", False)
     try:
         if args.command == "setup":
-            return _cmd_setup(args, paths, endpoints, args.json)
+            return _cmd_setup(args, paths, endpoints, output_json)
         if args.command == "doctor":
-            return _cmd_doctor(paths, endpoints, args.json)
+            return _cmd_doctor(paths, endpoints, output_json)
         if args.command == "status":
-            return _cmd_status(paths, endpoints, registry, routes, args.json)
+            return _cmd_status(paths, endpoints, registry, routes, output_json)
+        if args.command == "models":
+            return _cmd_models(args, paths, endpoints, registry, output_json)
         if args.command == "model":
             if args.model_command == "list":
-                return _cmd_model_list(paths, endpoints, registry, args.json)
+                return _cmd_model_list(paths, endpoints, registry, output_json)
             if args.model_command == "add":
-                return _cmd_model_add(args, paths, endpoints, registry, args.json)
+                return _cmd_model_add(args, paths, endpoints, registry, output_json)
             if args.model_command == "test":
-                return _cmd_model_test(args, paths, endpoints, registry, args.json)
-            return _cmd_model_remove(args, paths, endpoints, registry, routes, args.json)
+                return _cmd_model_test(args, paths, endpoints, registry, output_json)
+            return _cmd_model_remove(args, paths, endpoints, registry, routes, output_json)
         if args.command == "route":
-            return _cmd_route(args, paths, endpoints, registry, routes, args.json)
+            return _cmd_route(args, paths, endpoints, registry, routes, output_json)
         if args.command == "eval":
-            return _cmd_eval(args, paths, endpoints, registry, args.json)
+            return _cmd_eval(args, paths, endpoints, registry, output_json)
         if args.command == "prewarm":
-            return _cmd_prewarm(args, paths, endpoints, registry, routes, args.json)
+            return _cmd_prewarm(args, paths, endpoints, registry, routes, output_json)
         if args.command == "client":
             if args.client_command == "configure":
-                return _cmd_config_client(args, paths, args.json)
+                return _cmd_config_client(args, paths, output_json)
         if args.command == "config":
             if not args.configure_all and not args.config_name:
                 parser.error("config requires a client name or --all")
-            return _cmd_config_client(args, paths, args.json)
-        return _cmd_cache_clear(paths, args.json)
+            return _cmd_config_client(args, paths, output_json)
+        if args.command == "catalog":
+            if args.catalog_command == "sync":
+                return _cmd_catalog_sync(args, paths, endpoints, output_json)
+            parser.error("catalog requires a subcommand")
+        if args.command == "cache":
+            return _cmd_cache_clear(paths, output_json)
+        parser.error("unsupported command")
     except ModelDockError as exc:
         print(f"modeldock: {exc}", file=sys.stderr)
         return 2

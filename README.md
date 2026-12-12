@@ -127,6 +127,8 @@ Homebrew tap yet; use the Python install path above.
 ```bash
 modeldock doctor
 modeldock status
+modeldock models --all
+modeldock models --local
 modeldock model list
 modeldock model add ollama:<tag>
 modeldock model add hf:<owner/repo> --file <explicit-file>
@@ -135,6 +137,7 @@ modeldock eval auto
 modeldock prewarm auto
 modeldock route status
 modeldock route add <model>
+modeldock catalog sync --dry-run
 modeldock config opencode|hermes|claude|cline|litellm
 modeldock cache clear
 ```
@@ -142,6 +145,13 @@ modeldock cache clear
 Every command has `--help`, safe nonzero errors, and optional `--json` output.
 `auto` remains the stable client-facing route. Model files, credentials,
 runtime state, logs, databases, and generated configs stay local and ignored.
+`models --all` authenticates to LiteLLM with the existing master key and merges
+its catalog with installed Ollama tags; `models --local` never needs that key.
+`catalog sync` adds only missing LiteLLM model IDs to OpenCode/Hermes catalogs,
+keeps `auto` and all existing client data, and reports Claude Code/Cline as
+manual-only because their catalog storage is not safely file-editable. The key
+authenticates discovery; it is not model metadata and is never printed or
+written into a catalog.
 
 ## Supported clients
 

@@ -2,12 +2,15 @@ import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
 from modeldock.cli import main  # noqa: E402
+from modeldock.catalog import catalog_rows  # noqa: E402
 from modeldock.errors import ModelDockError  # noqa: E402
 from modeldock.registry import LiteLLMConfig, ModelRegistry, RouteStore  # noqa: E402
 from modeldock.runtime import RuntimePaths  # noqa: E402
@@ -303,6 +306,195 @@ model_list:
         )
         self.assertEqual(main(["config", "litellm", "--path", str(config_path)]), 2)
         self.assertIn("openai/other", config_path.read_text(encoding="utf-8"))
+
+    def test_catalog_rows_deduplicate_and_preserve_unknown_source(self):
+        rows = catalog_rows(
+            [
+                {"id": "auto", "owned_by": "gateway"},
+                {"id": "openai/gpt", "owned_by": "openai"},
+                {"id": "custom/model", "owned_by": "vendor"},
+                {"id": "openai/gpt", "owned_by": "openai"},
+            ],
+            [{"name": "local-model"}],
+            [{"name": "registered-model", "source": "ollama:registered"}],
+        )
+        by_id = {row["id"]: row for row in rows}
+        self.assertEqual(
+            set(by_id),
+            {"auto", "custom/model", "local-model", "openai/gpt", "registered-model"},
+        )
+        self.assertEqual(by_id["openai/gpt"]["source"], "cloud")
+        self.assertEqual(by_id["custom/model"]["source"], "unknown")
+        self.assertEqual(by_id["local-model"]["status"], "installed")
+        self.assertEqual(by_id["registered-model"]["status"], "registered")
+
+    def test_models_all_and_local_filters_are_safe(self):
+        with patch(
+            "modeldock.cli.lite_models",
+            return_value=[
+                {"id": "auto", "owned_by": "gateway"},
+                {"id": "openai/gpt", "owned_by": "openai"},
+            ],
+        ), patch("modeldock.cli.ollama_tags", return_value=[{"name": "local-model"}]):
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(
+                    main(
+                        [
+                            "--runtime-dir",
+                            str(self.paths.root),
+                            "models",
+                            "--all",
+                            "--json",
+                        ]
+                    ),
+                    0,
+                )
+            all_rows = json.loads(output.getvalue())["models"]
+            self.assertEqual({row["id"] for row in all_rows}, {"auto", "openai/gpt", "local-model"})
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(
+                    main(
+                        [
+                            "--runtime-dir",
+                            str(self.paths.root),
+                            "models",
+                            "--local",
+                            "--json",
+                        ]
+                    ),
+                    0,
+                )
+            local_rows = json.loads(output.getvalue())["models"]
+            self.assertEqual([row["id"] for row in local_rows], ["local-model"])
+
+    def test_catalog_sync_preserves_client_config_and_is_idempotent(self):
+        opencode_path = self.paths.root / "opencode.json"
+        hermes_path = self.paths.root / "hermes.yaml"
+        opencode_path.write_text(
+            json.dumps(
+                {
+                    "skills": {"keep": True},
+                    "provider": {
+                        "other": {"api": "https://example.invalid/v1"},
+                        "litellm": {
+                            "api": "http://localhost:4000/v1",
+                            "models": {"auto": {"name": "LiteLLM auto"}},
+                        },
+                    },
+                    "model": "litellm/auto",
+                }
+            ),
+            encoding="utf-8",
+        )
+        hermes_path.write_text(
+            "model:\n  default: auto\n  provider: custom:ModelDock\n"
+            "mcp:\n  servers:\n    - name: keep\n",
+            encoding="utf-8",
+        )
+        catalog = [
+            {"id": "auto", "owned_by": "gateway"},
+            {"id": "openai/gpt", "owned_by": "openai"},
+        ]
+        with patch("modeldock.cli.lite_models", return_value=catalog):
+            self.assertEqual(
+                main(
+                    [
+                        "--runtime-dir",
+                        str(self.paths.root),
+                        "--json",
+                        "catalog",
+                        "sync",
+                        "--client",
+                        "all",
+                        "--opencode-path",
+                        str(opencode_path),
+                        "--hermes-path",
+                        str(hermes_path),
+                    ]
+                ),
+                0,
+            )
+        first_opencode = json.loads(opencode_path.read_text(encoding="utf-8"))
+        self.assertTrue(first_opencode["skills"]["keep"])
+        self.assertEqual(first_opencode["provider"]["other"]["api"], "https://example.invalid/v1")
+        self.assertIn("openai/gpt", first_opencode["provider"]["litellm"]["models"])
+        import yaml
+
+        first_hermes = yaml.safe_load(hermes_path.read_text(encoding="utf-8"))
+        self.assertEqual(first_hermes["mcp"]["servers"][0]["name"], "keep")
+        self.assertIn("openai/gpt", first_hermes["custom_providers"][0]["models"])
+        opencode_before = opencode_path.read_bytes()
+        hermes_before = hermes_path.read_bytes()
+        with patch("modeldock.cli.lite_models", return_value=catalog):
+            self.assertEqual(
+                main(
+                    [
+                        "--runtime-dir",
+                        str(self.paths.root),
+                        "catalog",
+                        "sync",
+                        "--client",
+                        "all",
+                        "--opencode-path",
+                        str(opencode_path),
+                        "--hermes-path",
+                        str(hermes_path),
+                    ]
+                ),
+                0,
+            )
+        self.assertEqual(opencode_path.read_bytes(), opencode_before)
+        self.assertEqual(hermes_path.read_bytes(), hermes_before)
+
+    def test_catalog_sync_dry_run_and_conflict_refuse_writes(self):
+        opencode_path = self.paths.root / "opencode.json"
+        opencode_path.write_text(
+            json.dumps(
+                {
+                    "provider": {
+                        "litellm": {
+                            "models": {"openai/gpt": "not-an-object"},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        with patch("modeldock.cli.lite_models", return_value=[{"id": "openai/gpt"}]):
+            self.assertEqual(
+                main(
+                    [
+                        "--runtime-dir",
+                        str(self.paths.root),
+                        "catalog",
+                        "sync",
+                        "--client",
+                        "opencode",
+                        "--opencode-path",
+                        str(opencode_path),
+                        "--dry-run",
+                    ]
+                ),
+                2,
+            )
+        self.assertEqual(json.loads(opencode_path.read_text(encoding="utf-8"))["provider"]["litellm"]["models"]["openai/gpt"], "not-an-object")
+
+    def test_catalog_sync_auth_failure_is_safe(self):
+        with patch("modeldock.cli.lite_models", side_effect=ModelDockError("LiteLLM master key is not configured")):
+            self.assertEqual(
+                main(
+                    [
+                        "--runtime-dir",
+                        str(self.paths.root),
+                        "catalog",
+                        "sync",
+                        "--dry-run",
+                    ]
+                ),
+                2,
+            )
 
 
 if __name__ == "__main__":

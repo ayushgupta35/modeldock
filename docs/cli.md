@@ -49,6 +49,9 @@ missing or conflicting required shape fails clearly; use `--dry-run` first.
 ## Models
 
 ```text
+modeldock models --all [--json]
+modeldock models --local [--json]
+modeldock models --cloud [--json]
 modeldock model list
 modeldock model add ollama:<tag>
 modeldock model add hf:<owner/repo> --file <explicit-file>
@@ -62,6 +65,37 @@ runtime state. The command records a checksum and refuses insufficient disk
 headroom. Non-GGUF or non-Ollama-compatible artifacts remain an explicit
 import step rather than being silently converted. Removal unregisters first;
 `--delete-local` is an explicit destructive opt-in.
+
+`models --all` authenticates with the existing LiteLLM master key, fetches
+`/v1/models`, and merges those entries with installed Ollama tags. `--local`
+only reads Ollama/runtime state; `--cloud` includes only entries whose
+provider metadata is confidently recognized as cloud-backed. Unknown or
+gateway-only metadata is shown as `source=unknown` rather than guessed.
+`model list` remains the backward-compatible registry/service view.
+
+## Catalog synchronization
+
+```text
+modeldock catalog sync --dry-run
+modeldock catalog sync --client opencode --json
+modeldock catalog sync --client all \
+  --opencode-path ~/.config/opencode/opencode.json \
+  --hermes-path ~/.hermes/config.yaml
+```
+
+Catalog sync authenticates with the existing LiteLLM master key and uses
+`/v1/models` as the source of model IDs. It adds only missing entries to the
+file-based OpenCode and Hermes catalogs, creates a backup before a real write,
+preserves unknown keys/providers/skills/MCPs/tools, keeps the existing `auto`
+default, and reports changed paths. Repeated syncs are idempotent. A
+non-object entry or conflicting required provider shape fails instead of being
+overwritten. `--dry-run` performs discovery and validation but writes nothing.
+
+Claude Code and Cline are included in `--client all` as explicit manual
+results: Claude Code uses environment routing and Cline stores settings in
+VS Code secret storage. Sync does not scrape or rewrite either secret store.
+The LiteLLM key authenticates catalog discovery; it is not copied into client
+files and is never printed.
 
 ## Routes and evaluation
 

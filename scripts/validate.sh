@@ -52,6 +52,7 @@ required=(
   src/modeldock/__init__.py
   src/modeldock/__main__.py
   src/modeldock/cli.py
+  src/modeldock/catalog.py
   src/modeldock/errors.py
   src/modeldock/http.py
   src/modeldock/onboarding.py
@@ -165,6 +166,8 @@ grep -q 'input-rate-per-million' "$ROOT/scripts/evaluate-adaptive.py"
 grep -q 'cold_request_latency_ms' "$ROOT/scripts/evaluate-adaptive.py"
 grep -q 'modeldock' "$ROOT/pyproject.toml"
 grep -q 'model add' "$ROOT/README.md"
+grep -q 'models --all' "$ROOT/README.md"
+grep -q 'catalog sync' "$ROOT/README.md"
 grep -q 'modeldock setup' "$ROOT/README.md"
 grep -q 'modeldock config opencode' "$ROOT/README.md"
 if grep -R -n -E 'auto-(3b|7b|14b)|local-qwen-coder' \

@@ -19,6 +19,9 @@ run_help
 run_help setup
 run_help doctor
 run_help status
+run_help models
+run_help models --all
+run_help models --local
 run_help model
 run_help model list
 run_help model add
@@ -33,6 +36,8 @@ run_help eval
 run_help prewarm
 run_help cache
 run_help cache clear
+run_help catalog
+run_help catalog sync
 run_help config
 run_help config opencode
 run_help config hermes
@@ -52,6 +57,8 @@ run_help client configure all
 "$MODELDOCK_BIN" --json setup --dry-run >/tmp/modeldock-setup.json
 "$MODELDOCK_BIN" --json doctor >/tmp/modeldock-doctor.json
 "$MODELDOCK_BIN" --json status >/tmp/modeldock-status.json
+"$MODELDOCK_BIN" models --all --json >/tmp/modeldock-models-all.json
+"$MODELDOCK_BIN" models --local --json >/tmp/modeldock-models-local.json
 "$MODELDOCK_BIN" --json model list >/tmp/modeldock-models.json
 "$MODELDOCK_BIN" --json model add ollama:example:tag --dry-run >/tmp/modeldock-add.json
 "$MODELDOCK_BIN" --json route status >/tmp/modeldock-routes.json
@@ -70,7 +77,7 @@ if "$MODELDOCK_BIN" --json model add hf:example/example >/dev/null 2>&1; then
 fi
 
 fixture_runtime="$(mktemp -d "${TMPDIR:-/tmp}/modeldock-live.XXXXXX")"
-trap 'rm -rf "$fixture_runtime" /tmp/modeldock-setup.json /tmp/modeldock-doctor.json /tmp/modeldock-status.json /tmp/modeldock-models.json /tmp/modeldock-routes.json /tmp/modeldock-add.json /tmp/modeldock-cache.json /tmp/modeldock-test.json /tmp/modeldock-eval.json /tmp/modeldock-prewarm.json' EXIT
+trap 'rm -rf "$fixture_runtime" /tmp/modeldock-setup.json /tmp/modeldock-doctor.json /tmp/modeldock-status.json /tmp/modeldock-models-all.json /tmp/modeldock-models-local.json /tmp/modeldock-models.json /tmp/modeldock-routes.json /tmp/modeldock-add.json /tmp/modeldock-cache.json /tmp/modeldock-test.json /tmp/modeldock-eval.json /tmp/modeldock-prewarm.json' EXIT
 mkdir -p "$fixture_runtime/modeldock"
 cat > "$fixture_runtime/modeldock/models.json" <<'EOF'
 {"version": 1, "models": [{"name": "fixture", "source": "ollama:fixture", "kind": "local"}]}
@@ -97,6 +104,9 @@ env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --json config
   --opencode-path "$fixture_runtime/opencode.json" \
   --hermes-path "$fixture_runtime/hermes.yaml" \
   --litellm-path "$fixture_runtime/config.yaml" >/dev/null
+env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" catalog sync --client all --dry-run \
+  --opencode-path "$fixture_runtime/opencode.json" \
+  --hermes-path "$fixture_runtime/hermes.yaml" >/dev/null
 test -f "$fixture_runtime/opencode.json"
 test -f "$fixture_runtime/hermes.yaml"
 grep -q 'adaptive_policy.proxy_handler_instance' "$fixture_runtime/config.yaml"
