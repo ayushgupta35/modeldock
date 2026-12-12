@@ -45,14 +45,12 @@ gateway:
 This is **not** a fixed list of recommended models. The catalog below contains
 replaceable examples and defaults; users can bring any compatible Ollama model
 or import a supported Hugging Face model into ignored local runtime storage.
-The proposed product/CLI name is **RouteForge**: a provisional name for
-forging a hardware-aware route across local and cloud models behind one client
-contract. It is documentation-only in this release; the GitHub repository and
-package are not being renamed. The planned CLI shape is:
+The installable CLI is intentionally unnamed in this release. The planned
+command shape uses `<your-cli>` only as a clearly marked placeholder:
 
 ```text
-routeforge model add <ollama-or-hugging-face-model>
-routeforge route set <model-name>
+<your-cli> model add <ollama-or-hugging-face-model>
+<your-cli> route set <model-name>
 ```
 
 `model add` is intended to discover/download/import/register and validate a
@@ -87,7 +85,7 @@ Measured routing outcomes from the same fixture and policy probes:
 ```mermaid
 flowchart LR
     B["Baseline: 38,601 chars<br/>9,738 estimated tokens"] --> G1["LiteLLM gateway"]
-    A["RouteForge adaptive layer<br/>dedupe + compact + route"] --> C["Adaptive: 581 chars<br/>189 estimated tokens"]
+    A["Adaptive policy layer<br/>dedupe + compact + route"] --> C["Adaptive: 581 chars<br/>189 estimated tokens"]
     C --> G2["LiteLLM gateway"]
     G1 --> O["Provider request"]
     G2 --> O
