@@ -43,6 +43,21 @@ class EvaluateAdaptiveTests(unittest.TestCase):
         self.assertGreater(result["savings"]["projected_cost_usd"], 0)
         self.assertIn("scenario rate", result["savings"]["rate_label"])
 
+    def test_cold_warm_options_are_explicitly_opt_in(self):
+        root = Path(__file__).parents[1]
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(root / "scripts" / "evaluate-adaptive.py"),
+                "--help",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("--live-cold-samples", completed.stdout)
+        self.assertIn("--live-ollama-model", completed.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

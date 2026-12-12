@@ -12,7 +12,7 @@ die() {
 }
 
 is_wrapper() {
-  [[ -f "$1" ]] && grep -Eq '^# (ollama-litellm-router|llm-router-stack|litellm-ollama-stack) prewarm wrapper$' "$1"
+  [[ -f "$1" ]] && grep -Eq '^# (modeldock|llm-router-stack|litellm-ollama-stack) prewarm wrapper$' "$1"
 }
 
 [[ "$(uname -s)" == "Darwin" ]] || die "this installer supports macOS only"

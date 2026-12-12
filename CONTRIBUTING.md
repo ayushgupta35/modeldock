@@ -17,8 +17,8 @@ local-first LiteLLM/Ollama workflow.
 ## Development workflow
 
 ```bash
-git clone https://github.com/ayushgupta35/ollama-litellm-router.git
-cd ollama-litellm-router
+git clone https://github.com/ayushgupta35/modeldock.git
+cd modeldock
 ./scripts/validate.sh
 ./scripts/check-secrets.sh
 git diff --check

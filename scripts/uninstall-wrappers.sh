@@ -5,7 +5,7 @@ umask 077
 LOCAL_BIN_DIR="${LITELLM_WRAPPER_BIN_DIR:-$HOME/.local/bin}"
 
 is_wrapper() {
-  [[ -f "$1" ]] && grep -Eq '^# (ollama-litellm-router|llm-router-stack|litellm-ollama-stack) prewarm wrapper$' "$1"
+  [[ -f "$1" ]] && grep -Eq '^# (modeldock|llm-router-stack|litellm-ollama-stack) prewarm wrapper$' "$1"
 }
 
 for name in opencode claude hermes; do

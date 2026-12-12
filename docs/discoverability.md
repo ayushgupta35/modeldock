@@ -1,7 +1,7 @@
 # Public discoverability
 
 The canonical public repository is
-<https://github.com/ayushgupta35/ollama-litellm-router>.
+<https://github.com/ayushgupta35/modeldock>.
 
 ## Search indexing expectations
 
@@ -19,10 +19,10 @@ does not repeat keywords artificially or claim unsupported integrations.
 
 When referencing this project externally, prefer:
 
-- Repository: <https://github.com/ayushgupta35/ollama-litellm-router>
-- Install guide: <https://github.com/ayushgupta35/ollama-litellm-router#quick-start>
-- Architecture: <https://github.com/ayushgupta35/ollama-litellm-router/blob/master/docs/architecture.md>
-- Security policy: <https://github.com/ayushgupta35/ollama-litellm-router/blob/master/SECURITY.md>
+- Repository: <https://github.com/ayushgupta35/modeldock>
+- Install guide: <https://github.com/ayushgupta35/modeldock#install-in-five-minutes>
+- Architecture: <https://github.com/ayushgupta35/modeldock/blob/master/docs/architecture.md>
+- Security policy: <https://github.com/ayushgupta35/modeldock/blob/master/SECURITY.md>
 
 Keep links on the renamed repository and avoid publishing local filesystem
 paths, runtime URLs, credentials, logs, or generated model files.

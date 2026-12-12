@@ -10,7 +10,7 @@ credentials, prompts, model output, logs, and database records as sensitive.
 
 Please do not open a public issue for a suspected vulnerability. Use GitHub's
 private vulnerability reporting or Security Advisory flow for
-`ayushgupta35/ollama-litellm-router`. If private reporting is unavailable,
+`ayushgupta35/modeldock`. If private reporting is unavailable,
 contact the repository maintainer through GitHub and include only the minimum
 information needed to reproduce the issue.
 

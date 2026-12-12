@@ -3,7 +3,7 @@
 Start the local router with:
 
 ```bash
-~/ollama-litellm-router/scripts/install.sh
+~/modeldock/scripts/install.sh
 ```
 
 `modeldock config cline` prints the same manual steps without editing VS Code
@@ -19,7 +19,7 @@ In Cline's provider settings, enter these four values:
 |---|---|
 | API Provider | OpenAI Compatible |
 | Base URL | `http://localhost:4000/v1` |
-| API Key | The `LITELLM_MASTER_KEY` value from `~/ollama-litellm-router/.runtime/.env` |
+| API Key | The `LITELLM_MASTER_KEY` value from `~/modeldock/.runtime/.env` |
 | Model ID | `auto` |
 
 Do not paste the key into this repository, a shell history, or a public issue.

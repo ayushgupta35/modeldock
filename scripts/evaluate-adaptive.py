@@ -2,7 +2,9 @@
 """Reproducibly compare the offline baseline and adaptive policy layer.
 
 The default run never contacts LiteLLM, Ollama, OpenRouter, or PostgreSQL.
-Use --live-warm-samples to measure the local authenticated warm path; the key
+Use --live-warm-samples to measure the local authenticated warm path. An
+explicit --live-cold-samples run unloads only the named Ollama model through
+Ollama's keep_alive=0 request, then measures the next LiteLLM request. The key
 is read from the environment or an ignored runtime .env and is never printed.
 """
 
@@ -183,6 +185,158 @@ def _live_warm_samples(runtime_dir: Path, model: str, samples: int) -> dict[str,
     }
 
 
+def _json_request(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 120,
+) -> dict[str, Any]:
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **(headers or {})},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        body = json.load(response)
+    if not isinstance(body, dict):
+        raise ValueError("response was not an object")
+    return body
+
+
+def _ollama_loaded_models(ollama_url: str) -> list[str]:
+    with urllib.request.urlopen(ollama_url.rstrip("/") + "/api/ps", timeout=10) as response:
+        body = json.load(response)
+    return [
+        item.get("name", "")
+        for item in body.get("models", [])
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    ]
+
+
+def _unload_ollama_model(ollama_url: str, ollama_model: str) -> None:
+    _json_request(
+        ollama_url.rstrip("/") + "/api/generate",
+        {
+            "model": ollama_model,
+            "prompt": "",
+            "stream": False,
+            "keep_alive": 0,
+            "options": {"num_predict": 1},
+        },
+        timeout=180,
+    )
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if ollama_model not in _ollama_loaded_models(ollama_url):
+            return
+        time.sleep(0.5)
+    raise TimeoutError("Ollama model remained resident after keep_alive=0")
+
+
+def _timed_live_request(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+) -> float:
+    started = time.perf_counter()
+    body = _json_request(url, payload, headers=headers, timeout=180)
+    if not body.get("choices"):
+        raise ValueError("response contained no choices")
+    return (time.perf_counter() - started) * 1000
+
+
+def _live_cold_warm_samples(
+    runtime_dir: Path,
+    model: str,
+    ollama_model: str,
+    cold_samples: int,
+    warm_samples: int,
+    keep_alive: str,
+    context_tokens: int | None,
+) -> dict[str, Any]:
+    key = _runtime_key(runtime_dir)
+    if not key:
+        return {"status": "unavailable", "reason": "LITELLM_MASTER_KEY is not available"}
+    if not ollama_model:
+        return {
+            "status": "unavailable",
+            "reason": "--live-ollama-model is required for a controlled unload",
+        }
+
+    litellm_url = os.environ.get("LITELLM_BASE_URL", "http://127.0.0.1:4000").rstrip("/")
+    ollama_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+    headers = {"Authorization": f"Bearer {key}"}
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
+        "max_tokens": 1,
+        "temperature": 0,
+        "stream": False,
+        "keep_alive": keep_alive,
+    }
+    cold_times: list[float] = []
+    warm_times: list[float] = []
+    errors: list[str] = []
+    for _ in range(max(1, cold_samples)):
+        try:
+            _unload_ollama_model(ollama_url, ollama_model)
+            cold_times.append(
+                _timed_live_request(
+                    litellm_url + "/v1/chat/completions",
+                    headers,
+                    payload,
+                )
+            )
+        except (OSError, ValueError, TimeoutError, urllib.error.URLError) as exc:
+            errors.append(type(exc).__name__)
+            break
+    for _ in range(max(0, warm_samples)):
+        try:
+            warm_times.append(
+                _timed_live_request(
+                    litellm_url + "/v1/chat/completions",
+                    headers,
+                    payload,
+                )
+            )
+        except (OSError, ValueError, TimeoutError, urllib.error.URLError) as exc:
+            errors.append(type(exc).__name__)
+            break
+
+    if not cold_times and not warm_times:
+        return {"status": "failed", "errors": errors}
+
+    def summary(values: list[float]) -> dict[str, Any] | None:
+        if not values:
+            return None
+        ordered = sorted(values)
+        return {
+            "sample_count": len(values),
+            "min": round(min(values), 2),
+            "median": round(ordered[len(ordered) // 2], 2),
+            "max": round(max(values), 2),
+        }
+
+    try:
+        resident_after = ollama_model in _ollama_loaded_models(ollama_url)
+    except (OSError, ValueError, urllib.error.URLError):
+        resident_after = None
+    return {
+        "status": "measured",
+        "model": model,
+        "ollama_model": ollama_model,
+        "context_tokens": context_tokens if context_tokens is not None else "not supplied",
+        "keep_alive": keep_alive,
+        "cold": summary(cold_times),
+        "warm": summary(warm_times),
+        "resident_after_samples": resident_after,
+        "errors": errors,
+        "label": "controlled local measurement; cold samples unload only the named Ollama model",
+    }
+
+
 def evaluate(args: argparse.Namespace) -> dict[str, Any]:
     fixture = _fixture()
     baseline_messages = fixture["messages"]
@@ -264,7 +418,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         "prewarm": {
             "plan": prewarm_plan,
             "cold_request_latency_ms": None,
-            "cold_latency_note": "not measured; the harness does not unload managed models",
+            "cold_latency_note": "optional live mode unloads only the explicitly named Ollama model",
         },
         "savings": {
             "estimated_input_tokens_saved": token_savings,
@@ -287,6 +441,16 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             Path(args.runtime_dir),
             args.live_model,
             args.live_warm_samples,
+        )
+    if args.live_cold_samples:
+        result["live_cold_warm"] = _live_cold_warm_samples(
+            Path(args.runtime_dir),
+            args.live_model,
+            args.live_ollama_model,
+            args.live_cold_samples,
+            args.live_warm_samples,
+            args.live_keep_alive,
+            args.live_context_tokens,
         )
     return result
 
@@ -323,6 +487,28 @@ def main() -> int:
     )
     parser.add_argument("--live-warm-samples", type=int, default=0)
     parser.add_argument("--live-model", default="auto")
+    parser.add_argument(
+        "--live-cold-samples",
+        type=int,
+        default=0,
+        help="opt-in controlled cold samples; unloads only --live-ollama-model",
+    )
+    parser.add_argument(
+        "--live-ollama-model",
+        default="",
+        help="exact Ollama tag to unload before each cold sample",
+    )
+    parser.add_argument(
+        "--live-keep-alive",
+        default="30m",
+        help="keep_alive sent to the LiteLLM request during live samples",
+    )
+    parser.add_argument(
+        "--live-context-tokens",
+        type=int,
+        default=None,
+        help="context size to record for the live measurement",
+    )
     parser.add_argument("--output", help="optional JSON output path; stdout is always emitted")
     args = parser.parse_args()
     result = evaluate(args)

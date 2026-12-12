@@ -75,6 +75,48 @@ The route names in this table are current configuration examples, not fixed
 model requirements. Bring-your-own Ollama or Hugging Face models can replace
 them through the local runtime catalog.
 
+## Controlled cold-vs-warm sample
+
+The adaptive evaluator also supports an explicit local cold-start check. It
+unloads only the named Ollama model with `keep_alive=0`, verifies that Ollama's
+`/api/ps` no longer reports it, then measures the next authenticated LiteLLM
+request and subsequent warm requests. It does not stop launchd services,
+restart LiteLLM, or unload any other model.
+
+**Run date:** 2026-12-12<br>
+**Hardware:** Apple Silicon arm64 macOS 14.6, 16 GiB unified memory<br>
+**Model:** client-facing `auto`, resolving to `qwen2.5-coder:3b` locally<br>
+**Configured context:** 12,288 tokens<br>
+**Keep-alive:** `30m`<br>
+**Samples:** cold `n=1`; warm `n=5`<br>
+**Classification:** measured local run, not a universal benchmark
+
+| Phase | Result |
+|---|---:|
+| Cold request after controlled unload | 1,090.30 ms |
+| Warm requests | 153.69–286.94 ms; 258.25 ms median |
+| Residency after samples | model resident |
+
+Reproduce the sample from a checkout with the managed services available:
+
+```bash
+python3 scripts/evaluate-adaptive.py \
+  --config .runtime/config.yaml \
+  --runtime-dir .runtime \
+  --live-model auto \
+  --live-ollama-model qwen2.5-coder:3b \
+  --live-cold-samples 1 \
+  --live-warm-samples 5 \
+  --live-context-tokens 12288 \
+  --input-rate-per-million 2
+```
+
+Prewarming reduces avoidable cold starts when the next model is predictable,
+but it cannot eliminate load time when a different model must be loaded or
+memory pressure forces the resident model out. The cold result is especially
+sensitive to model size, quantization, disk/cache state, concurrent workload,
+context configuration, and provider routing.
+
 ## Cost interpretation
 
 No actual provider rate is assumed by the project. With a user-supplied

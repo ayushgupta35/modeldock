@@ -11,6 +11,11 @@ requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = ["PyYAML>=6,<7"]
 
+[project.urls]
+Homepage = "https://github.com/ayushgupta35/modeldock"
+Repository = "https://github.com/ayushgupta35/modeldock"
+Documentation = "https://github.com/ayushgupta35/modeldock#docs-and-verification"
+
 [project.scripts]
 modeldock = "modeldock.cli:main"
 

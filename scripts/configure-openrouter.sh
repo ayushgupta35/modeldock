@@ -70,7 +70,7 @@ if credential.get("display_name") != credential_name and credential.get("credent
 
 catalog_request = urllib.request.Request(
     catalog_url,
-    headers={"Accept": "application/json", "User-Agent": "ollama-litellm-router/configure-openrouter"},
+    headers={"Accept": "application/json", "User-Agent": "modeldock/configure-openrouter"},
 )
 try:
     with urllib.request.urlopen(catalog_request, timeout=30) as response:

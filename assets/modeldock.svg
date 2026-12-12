@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 380" role="img" aria-labelledby="title desc">
+  <title id="title">ModelDock: route, compact, and warm local-first LLMs</title>
+  <desc id="desc">A colorful diagram showing developer clients flowing through ModelDock policy into LiteLLM, Ollama, and optional cloud providers.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#10162f"/>
+      <stop offset=".52" stop-color="#241b52"/>
+      <stop offset="1" stop-color="#531d49"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" x2="1">
+      <stop offset="0" stop-color="#45e3b2"/>
+      <stop offset=".52" stop-color="#62a8ff"/>
+      <stop offset="1" stop-color="#ff6b9d"/>
+    </linearGradient>
+    <linearGradient id="dock" x1="0" x2="1">
+      <stop offset="0" stop-color="#ff9f43"/>
+      <stop offset="1" stop-color="#ff5f6d"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#050816" flood-opacity=".35"/>
+    </filter>
+  </defs>
+  <rect width="1400" height="380" rx="32" fill="url(#background)"/>
+  <circle cx="1230" cy="40" r="230" fill="#6d5dfc" opacity=".13"/>
+  <circle cx="1080" cy="360" r="220" fill="#ff5f6d" opacity=".10"/>
+  <g transform="translate(76 76)">
+    <rect width="176" height="176" rx="44" fill="url(#dock)" filter="url(#shadow)"/>
+    <path d="M42 86h92M42 116h92M72 55v92M104 55v92" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="12" opacity=".96"/>
+    <circle cx="72" cy="55" r="9" fill="#fff"/>
+    <circle cx="104" cy="147" r="9" fill="#fff"/>
+  </g>
+  <text x="300" y="119" fill="#fff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="64" font-weight="800" letter-spacing="-2">ModelDock</text>
+  <text x="304" y="160" fill="#d7ddff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="23">The performance layer around Ollama + LiteLLM</text>
+  <g font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="18" font-weight="700">
+    <rect x="304" y="195" width="166" height="42" rx="21" fill="#163c46" stroke="#45e3b2"/>
+    <text x="387" y="222" text-anchor="middle" fill="#9fffe0">ROUTE</text>
+    <rect x="482" y="195" width="190" height="42" rx="21" fill="#1e315d" stroke="#62a8ff"/>
+    <text x="577" y="222" text-anchor="middle" fill="#c6dcff">COMPACT</text>
+    <rect x="684" y="195" width="154" height="42" rx="21" fill="#4a2446" stroke="#ff6b9d"/>
+    <text x="761" y="222" text-anchor="middle" fill="#ffd0e1">WARM</text>
+  </g>
+  <g fill="none" stroke="url(#accent)" stroke-linecap="round" stroke-width="7">
+    <path d="M870 216h86"/>
+    <path d="M1172 216h92"/>
+  </g>
+  <g fill="#dbeafe">
+    <circle cx="970" cy="216" r="9"/>
+    <circle cx="1160" cy="216" r="9"/>
+  </g>
+  <g filter="url(#shadow)">
+    <rect x="956" y="144" width="216" height="144" rx="24" fill="#11182f" stroke="#62a8ff" stroke-width="3"/>
+    <text x="981" y="197" fill="#fff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="29" font-weight="800">LiteLLM</text>
+    <text x="981" y="228" fill="#aebcf0" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="17">gateway + observability</text>
+    <text x="981" y="256" fill="#aebcf0" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="17">tokens + costs stay here</text>
+  </g>
+  <g fill="#fff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif">
+    <text x="872" y="119" font-size="19" font-weight="700">client request</text>
+    <text x="1268" y="177" font-size="19" font-weight="700">local / cloud</text>
+    <text x="1268" y="222" font-size="18">Ollama</text>
+    <text x="1268" y="254" font-size="18">optional provider</text>
+  </g>
+  <text x="78" y="321" fill="#c8d1ff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="18">OpenCode · Hermes · Claude Code · Cline</text>
+  <text x="1268" y="321" fill="#ffbdc8" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="18">local-first by default</text>
+</svg>

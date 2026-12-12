@@ -1,46 +1,112 @@
 # ModelDock
 
-**Install, test, route, and prewarm local LLMs without giving up LiteLLM.**
+<p align="center">
+  <img src="assets/modeldock.svg" alt="ModelDock routes, compacts, and prewarms requests between developer clients, LiteLLM, Ollama, and optional cloud providers" width="100%">
+</p>
 
-ModelDock is a macOS-first developer utility for arbitrary Ollama models and
-explicitly selected Hugging Face artifacts. Ollama provides local inference;
-LiteLLM provides the OpenAI/Anthropic gateway, provider auth, retries, token
-accounting, and cost observability. ModelDock adds the decision/performance
-layer around them:
+<p align="center">
+  <strong>Local-first model routing for developer tools.</strong><br>
+  Bring any Ollama or Hugging Face model. Keep LiteLLM's gateway and observability. Let ModelDock make the request path faster, smaller, and safer.
+</p>
 
-- hardware- and residency-aware routing;
-- local-only privacy gates and cloud opt-in;
-- bounded prefix normalization and stale-context compaction;
-- safe, process-local cache behavior; and
-- adaptive prewarming without duplicate daemons.
+<p align="center">
+  <a href="https://github.com/ayushgupta35/modeldock/actions/workflows/validate.yml"><img src="https://github.com/ayushgupta35/modeldock/actions/workflows/validate.yml/badge.svg" alt="Validation workflow"></a>
+  <a href="https://pypi.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11 or newer"></a>
+  <a href="https://github.com/ayushgupta35/modeldock/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-6f42c1" alt="Apache 2.0 license"></a>
+  <img src="https://img.shields.io/badge/platform-macOS--first-111827" alt="macOS first">
+</p>
 
-It is not a model-training lab, a fixed model catalog, or a replacement for
-LiteLLM observability. Examples are replaceable; bring your own model.
+## The headline
 
-[![Validation](https://github.com/ayushgupta35/ollama-litellm-router/actions/workflows/validate.yml/badge.svg)](https://github.com/ayushgupta35/ollama-litellm-router/actions/workflows/validate.yml)
-[![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-6f42c1.svg)](LICENSE)
+> **98.06% fewer estimated input tokens** — 9,738 → 189<br>
+> **98.49% fewer context characters** — 38,601 → 581
 
-Released under the [Apache License 2.0](LICENSE).
+Measured on the bundled repetitive coding-agent context-optimization fixture,
+not a universal guarantee. The same fixture removed **1 duplicate tool message**,
+cut tool-schema text from **348 → 174 characters**, and measured a **115.17 ms
+warm median** across `n=5` authenticated requests. At a clearly hypothetical
+`$2 / 1,000,000 input tokens`, that fixture is **$0.019098 projected**—not an
+actual bill or LiteLLM spend result.
 
-## Five-minute start
+| What the fixture measures | Before | After | Result |
+|---|---:|---:|---:|
+| Estimated input tokens | 9,738 | 189 | **98.06% fewer** |
+| Context characters | 38,601 | 581 | **98.49% fewer** |
+| Duplicate tool messages | 1 | 0 | **1 removed** |
+| Warm request latency | — | 115.17 ms median | measured, `n=5` |
+
+<sub>Reproduce it with <code>python3 scripts/evaluate-adaptive.py --config config/config.example.yaml --input-rate-per-million 2</code>. See the <a href="docs/evaluation.md">methodology and limitations</a>.</sub>
+
+## Local LLMs without the cold-start tax
+
+Traditional Ollama setups can unload weights between sessions, so the next
+request pays the model-load cost again. Large prompts also amplify latency and
+memory pressure. **ModelDock's product goal** is to reduce avoidable cold
+starts with adaptive prewarming, residency-aware routing, context reduction,
+and safe fallback behavior—not to promise that every model load is instant.
+
+One controlled run on the managed local runtime measured:
+
+| Phase | Result |
+|---|---:|
+| Cold `auto` request after unloading the named Ollama model | **1,090.30 ms**, `n=1` |
+| Following warm requests | **258.25 ms median**, `n=5` |
+| Runtime state after samples | model resident; services unchanged |
+
+Hardware was Apple Silicon arm64 macOS with 16 GiB unified memory; the local
+model was `qwen2.5-coder:3b`, configured context `12,288`, and `keep_alive=30m`.
+This is a measured single-run local result, not a universal benchmark. A
+different model still must load, and memory pressure can force unloading.
+Reproduce the controlled check with:
 
 ```bash
-git clone https://github.com/ayushgupta35/ollama-litellm-router.git
-cd ollama-litellm-router
+python3 scripts/evaluate-adaptive.py \
+  --config .runtime/config.yaml \
+  --runtime-dir .runtime \
+  --live-model auto \
+  --live-ollama-model qwen2.5-coder:3b \
+  --live-cold-samples 1 \
+  --live-warm-samples 5 \
+  --live-context-tokens 12288 \
+  --input-rate-per-million 2
+```
+
+## What ModelDock does
+
+ModelDock is the decision and performance layer around **Ollama + LiteLLM**:
+
+- **Routes** requests using hardware pressure, residency, task complexity, and privacy policy.
+- **Compacts** repeated tool output, stale context, and reusable prefixes within explicit safety boundaries.
+- **Prewarms** the likely next local model without starting duplicate daemons or keeping large models resident forever.
+- **Onboards** arbitrary Ollama and explicitly selected Hugging Face artifacts, tests them, and keeps route state reversible.
+- **Preserves** LiteLLM's gateway, provider auth, retries, token accounting, cost tracking, and observability instead of cloning them.
+
+### Why not plain Ollama + LiteLLM?
+
+```mermaid
+flowchart LR
+    C[OpenCode / Hermes / Claude / Cline] --> D[ModelDock policy]
+    D -->|route · compact · prewarm| L[LiteLLM]
+    L --> O[Ollama]
+    L -. cloud opt-in .-> X[Provider]
+```
+
+Plain Ollama serves a model. LiteLLM provides the gateway. **ModelDock decides
+what should happen before the gateway call**—with local-first privacy defaults
+and no second token/cost dashboard.
+
+## Install in five minutes
+
+```bash
+git clone https://github.com/ayushgupta35/modeldock.git
+cd modeldock
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e .
 modeldock --help
-modeldock doctor
-modeldock model list
 ```
 
-For the managed macOS stack (launchd, PostgreSQL, LiteLLM, Ollama, and client
-prewarm wrappers), run `./scripts/install.sh` first, then use
-`.runtime/.venv/bin/modeldock` or activate that environment. Runtime state,
-credentials, logs, databases, and model files remain ignored.
-
-## First-run onboarding
+For the managed macOS stack:
 
 ```bash
 modeldock setup --dry-run
@@ -49,14 +115,12 @@ modeldock config --all --dry-run
 modeldock config --all
 ```
 
-`setup` plans, confirms, or applies the existing full-stack installer
-idempotently; `config --all` applies only additive migrations. OpenCode and
-Hermes are merged atomically, LiteLLM keeps its existing providers, callbacks,
-router, database, and observability settings, and Claude Code/Cline receive
-honest manual instructions because their settings are environment- or
-secret-store-backed. See [docs/installation.md](docs/installation.md) for
-backups, preservation guarantees, and the future Homebrew distribution
-roadmap. There is no ModelDock Homebrew tap yet.
+This reuses existing LiteLLM/Ollama/PostgreSQL services and configuration.
+OpenCode and Hermes are merged additively with backups; LiteLLM's existing
+providers, routers, callbacks, database, credentials, and observability remain
+untouched. Claude Code and Cline receive manual instructions because their
+settings are environment- or secret-store-backed. There is no published
+Homebrew tap yet; use the Python install path above.
 
 ## Core commands
 
@@ -67,120 +131,57 @@ modeldock model list
 modeldock model add ollama:<tag>
 modeldock model add hf:<owner/repo> --file <explicit-file>
 modeldock model test auto
-modeldock model remove <registered-name>
 modeldock eval auto
-modeldock route status
-modeldock route add <registered-name>
-modeldock route remove <registered-name>
-modeldock route use <registered-name>
 modeldock prewarm auto
+modeldock route status
+modeldock route add <model>
+modeldock config opencode|hermes|claude|cline|litellm
 modeldock cache clear
-modeldock config opencode
-modeldock config hermes
-modeldock config claude
-modeldock config cline
-modeldock config litellm
 ```
 
-Every command has `--help`, safe nonzero errors, JSON output via the global
-`--json` flag, and no secret-bearing output. Hugging Face additions require an
-explicit file; ModelDock refuses to guess or download an impractical artifact.
-`model remove` unregisters by default and does not delete model weights.
+Every command has `--help`, safe nonzero errors, and optional `--json` output.
+`auto` remains the stable client-facing route. Model files, credentials,
+runtime state, logs, databases, and generated configs stay local and ignored.
 
-The client-facing `auto` contract remains stable. Cloud routes are opt-in;
-`adaptive_privacy=local` keeps a request local. Route changes are stored
-atomically under the runtime directory and can be reverted with `route use`.
+## Supported clients
 
-## Why this differs from plain Ollama + LiteLLM
+| Client | ModelDock action | Safe boundary |
+|---|---|---|
+| OpenCode | `modeldock config opencode` | Atomic JSON merge; preserves providers and unknown fields |
+| Hermes | `modeldock config hermes` | Atomic YAML merge; preserves skills, MCPs, tools, plugins, and providers |
+| Claude Code | `modeldock config claude` | Manual environment steps; no unsupported persistent catalog write |
+| Cline | `modeldock config cline` | Manual VS Code setup; no secret-storage scraping or overwrite |
 
-```mermaid
-flowchart LR
-    C[Developer client] --> P[ModelDock policy layer]
-    P -->|route + compact + prewarm| L[LiteLLM]
-    L --> O[Ollama]
-    L -. opt-in .-> R[Cloud provider]
-    O --> M[User-selected local model]
-```
+## Privacy and safety
 
-LiteLLM remains responsible for gateway behavior and observability. ModelDock
-decides when a local model fits current hardware, whether privacy permits a
-cloud fallback, how repeated agent context is bounded, and whether a prewarm
-is worth the memory cost. It does not create a second token/cost dashboard.
-
-## Reproducible evaluation
-
-The tracked offline fixture is a deliberately repetitive coding-agent context
-with stale scan output, duplicate tool output, duplicate tool schemas, a
-preserved decision, and a current code-change request. On Apple Silicon macOS
-with a 16 GiB memory fixture:
-
-| Metric | Baseline | Adaptive | Classification |
-|---|---:|---:|---|
-| Input characters | 38,601 | 581 | measured fixture result |
-| Estimated input tokens | 9,738 | 189 | estimated as `ceil(chars / 4)` |
-| Duplicate tool messages | 1 duplicate | 0 duplicates | measured |
-| Tool-schema characters | 348 | 174 | measured, 50% reduction |
-| Warm authenticated request, `n=5` | — | median 115.17 ms | measured warm-only |
-
-At an explicitly supplied scenario rate of `$2 / 1,000,000` input tokens,
-9,549 estimated tokens equal **$0.019098 projected** for this one fixture:
-`9,549 / 1,000,000 × $2`. That is not a bill or LiteLLM spend data. Cold
-latency was not forced or claimed.
-
-```bash
-python3 scripts/evaluate-adaptive.py --config .runtime/config.yaml \
-  --input-rate-per-million 2
-python3 scripts/evaluate-adaptive.py --config .runtime/config.yaml \
-  --live-warm-samples 5
-```
-
-The exact run metadata, route decisions, limitations, and fixture details are
-in [docs/evaluation.md](docs/evaluation.md). Results are not universal
-benchmarks.
-
-## Security and boundaries
-
-- Credentials stay in the ignored runtime `.env` and server-side LiteLLM.
+- Local routing is the default; cloud routing requires explicit opt-in.
 - No request/response bodies are persisted by the adaptive layer.
-- Local privacy is the default; cloud routing requires explicit opt-in.
-- Model artifacts, generated configs, logs, databases, and caches are ignored.
-- `auto` remains the stable client-facing model; raw provider IDs stay in
-  runtime configuration.
+- Existing client and LiteLLM settings are backed up before writes.
+- Conflicting or unrecognized config shapes fail clearly instead of being overwritten.
+- LiteLLM remains authoritative for exact tokenization, spend, cost, and provider observability.
 
-Read [SECURITY.md](SECURITY.md) and [docs/architecture.md](docs/architecture.md)
-before exposing services beyond loopback.
+Read [SECURITY.md](SECURITY.md) before exposing services beyond loopback.
 
-## Documentation and testing
+## Docs and verification
 
-- [CLI reference](docs/cli.md)
-- [Installation and onboarding](docs/installation.md)
-- [Model sources](docs/local-models.md)
-- [Routing and evaluation](docs/evaluation.md)
-- [Adaptive policy](docs/adaptive.md)
-- [Optional cloud routing](docs/openrouter.md)
-- [Testing](docs/testing.md)
-- [Prewarming](docs/prewarm.md)
-- [Lite CLI](docs/lite-cli.md)
-- [Retention](docs/retention.md)
-- [Discoverability](docs/discoverability.md)
-- [Release checklist](docs/release.md)
-- [Contributing](CONTRIBUTING.md)
+- [CLI reference](docs/cli.md) · [installation](docs/installation.md) · [model sources](docs/local-models.md)
+- [adaptive policy](docs/adaptive.md) · [evaluation methodology](docs/evaluation.md) · [architecture](docs/architecture.md)
+- [client guides: OpenCode](docs/opencode.md) · [Hermes](docs/hermes.md) · [Claude Code](docs/claude-code.md) · [Cline](docs/cline.md)
+- [testing](docs/testing.md) · [prewarming](docs/prewarm.md) · [optional cloud routing](docs/openrouter.md) · [Lite CLI](docs/lite-cli.md)
+- [discoverability](docs/discoverability.md) · [release checklist](docs/release.md)
 
-Offline checks:
+ModelDock is released under the [Apache License 2.0](LICENSE). See
+[CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for project
+guidance.
 
 ```bash
 ./scripts/validate.sh
 ./scripts/check-secrets.sh
 PYTHONPATH=src:scripts python3 -m unittest discover -s tests -p 'test_*.py'
+./scripts/test-cli-live.sh
 git diff --check
 ```
 
-After installing the package and starting the managed services, run the safe
-live matrix:
-
-```bash
-./scripts/test-cli-live.sh
-```
-
-The live matrix sends only harmless `Reply with exactly: OK` requests, checks
-expected failure paths, and does not delete user models.
+The live matrix uses harmless prompts, isolated fixtures, and does not delete
+user models. Results above are measured fixture evidence, not promises of
+universal savings.

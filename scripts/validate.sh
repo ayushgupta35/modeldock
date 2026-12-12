@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 required=(
   README.md
-  assets/ollama-litellm-router.svg
+  assets/modeldock.svg
   CONTRIBUTING.md
   SECURITY.md
   LICENSE
@@ -112,7 +112,7 @@ grep -q 'docs/openrouter.md' "$ROOT/README.md"
 grep -q 'docs/lite-cli.md' "$ROOT/README.md"
 grep -q 'docs/discoverability.md' "$ROOT/README.md"
 grep -q 'docs/release.md' "$ROOT/README.md"
-grep -q 'ayushgupta35/ollama-litellm-router' "$ROOT/README.md"
+grep -q 'ayushgupta35/modeldock' "$ROOT/README.md"
 grep -q 'CONTRIBUTING.md' "$ROOT/README.md"
 grep -q 'SECURITY.md' "$ROOT/README.md"
 grep -q 'Apache License 2.0' "$ROOT/README.md"
