@@ -6,6 +6,13 @@ Start the local router with:
 ~/ollama-litellm-router/scripts/install.sh
 ```
 
+`modeldock config cline` prints the same manual steps without editing VS Code
+secret storage:
+
+```bash
+modeldock config cline
+```
+
 In Cline's provider settings, enter these four values:
 
 | Cline field | Value |

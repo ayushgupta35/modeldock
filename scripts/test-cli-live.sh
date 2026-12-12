@@ -35,9 +35,19 @@ run_help cache
 run_help cache clear
 run_help config
 run_help config opencode
+run_help config hermes
+run_help config claude
+run_help config cline
+run_help config litellm
+run_help config --all
 run_help client
 run_help client configure
 run_help client configure opencode
+run_help client configure hermes
+run_help client configure claude
+run_help client configure cline
+run_help client configure litellm
+run_help client configure all
 
 "$MODELDOCK_BIN" --json setup --dry-run >/tmp/modeldock-setup.json
 "$MODELDOCK_BIN" --json doctor >/tmp/modeldock-doctor.json
@@ -65,7 +75,32 @@ mkdir -p "$fixture_runtime/modeldock"
 cat > "$fixture_runtime/modeldock/models.json" <<'EOF'
 {"version": 1, "models": [{"name": "fixture", "source": "ollama:fixture", "kind": "local"}]}
 EOF
+cat > "$fixture_runtime/config.yaml" <<'EOF'
+model_list:
+  - model_name: auto
+    litellm_params:
+      model: ollama_chat/fixture
+litellm_settings:
+  callbacks:
+    - existing.callback
+router_settings:
+  routing_strategy: simple-shuffle
+general_settings:
+  database_url: os.environ/DATABASE_URL
+EOF
 env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --json config opencode --path "$fixture_runtime/opencode.json" --dry-run >/dev/null
+env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --json config --all --dry-run \
+  --opencode-path "$fixture_runtime/opencode.json" \
+  --hermes-path "$fixture_runtime/hermes.yaml" \
+  --litellm-path "$fixture_runtime/config.yaml" >/dev/null
+env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --json config --all \
+  --opencode-path "$fixture_runtime/opencode.json" \
+  --hermes-path "$fixture_runtime/hermes.yaml" \
+  --litellm-path "$fixture_runtime/config.yaml" >/dev/null
+test -f "$fixture_runtime/opencode.json"
+test -f "$fixture_runtime/hermes.yaml"
+grep -q 'adaptive_policy.proxy_handler_instance' "$fixture_runtime/config.yaml"
+grep -q 'modeldock-auto' "$fixture_runtime/config.yaml"
 env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --runtime-dir "$fixture_runtime" --ollama-url http://127.0.0.1:9 --litellm-url http://127.0.0.1:9 --json route add fixture --skip-test >/dev/null
 env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --runtime-dir "$fixture_runtime" --ollama-url http://127.0.0.1:9 --litellm-url http://127.0.0.1:9 --json route add fixture --skip-test >/dev/null
 env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --runtime-dir "$fixture_runtime" --ollama-url http://127.0.0.1:9 --litellm-url http://127.0.0.1:9 --json route use fixture >/dev/null

@@ -61,38 +61,46 @@ If Homebrew permissions, macOS approval, account sign-in, or another external
 decision is required, setup stops with the underlying actionable error; it
 does not bypass the approval or silently continue with a partial stack.
 
-Combine full setup with the supported client integration only when desired:
+Combine full setup with a supported client integration only when desired:
 
 ```bash
-modeldock setup --client opencode --yes
+modeldock setup --client all --yes
 ```
 
 Client setup is separate from full-stack setup, so an existing healthy stack
-does not need to be reinstalled just to update OpenCode.
+does not need to be reinstalled just to update client configuration. The
+`all` flow configures OpenCode and Hermes by atomic additive merges, reports
+manual-only Claude Code and Cline instructions, and applies the LiteLLM
+extension without replacing an existing LiteLLM installation or config.
 
-## OpenCode configuration
+## Additive client and LiteLLM configuration
 
 Preview the exact JSON paths that would change:
 
 ```bash
-modeldock config opencode --dry-run
+modeldock config --all --dry-run
 ```
 
 Apply the safe merge:
 
 ```bash
-modeldock config opencode
+modeldock config --all
 ```
 
-The canonical equivalent is
-`modeldock client configure opencode`. Both commands update only the
-OpenCode LiteLLM provider, `litellm/auto` default model, gateway URL, and
-`LITELLM_MASTER_KEY` environment reference. Existing unrelated keys,
-providers, and model entries are preserved. Writes are atomic and retain a
-`.bak` backup when replacing an existing file. The command validates the
-resulting JSON and reports changed paths without printing secret values.
+Individual commands are `modeldock config opencode`, `hermes`, `claude`,
+`cline`, and `litellm`; the canonical namespace is
+`modeldock client configure <client>`. OpenCode updates only its LiteLLM
+provider/default. Hermes adds a named `custom:ModelDock` provider and selects
+`auto`, while preserving existing YAML sections. LiteLLM adds only the
+adaptive callback and `modeldock-auto` alias when a valid `auto` deployment
+exists. Existing providers, model lists, routers, callbacks, database/logging
+settings, credentials, skills, MCPs, and unknown fields remain in place.
+Writes are atomic and retain a `.bak` backup; changed paths are reported and
+secret values are never printed.
 
-OpenCode is the only client onboarding command currently implemented. Cline,
-Claude Code, and Hermes already have operational documentation and wrappers,
-but no fake configuration commands are exposed until their config formats can
-be edited and validated without damaging user settings.
+Claude Code and Cline are intentionally manual-only: Claude Code has no
+supported persistent provider catalog, and Cline stores settings in VS Code
+secret storage. The commands return actionable setup steps without editing
+those stores or destroying existing skills, MCPs, tools, providers, or
+credentials. See [hermes.md](hermes.md), [claude-code.md](claude-code.md),
+and [cline.md](cline.md) for client-specific details.

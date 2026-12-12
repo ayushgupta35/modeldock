@@ -17,7 +17,9 @@ from .runtime import RuntimePaths, backup_once
 
 
 OPENCODE_CONFIG = Path.home() / ".config" / "opencode" / "opencode.json"
+HERMES_CONFIG = Path.home() / ".hermes" / "config.yaml"
 OPENCODE_API = "http://localhost:4000/v1"
+HERMES_API = "http://localhost:4000/v1"
 
 
 def repository_root() -> Path | None:
@@ -147,6 +149,22 @@ def _write_json(path: Path, value: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def _write_yaml(path: Path, value: dict[str, Any]) -> None:
+    try:
+        import yaml
+    except ImportError as exc:  # pragma: no cover - package dependency normally supplies this
+        raise ModelDockError("PyYAML is required to configure Hermes") from exc
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    backup_once(path)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as handle:
+        yaml.safe_dump(value, handle, sort_keys=False)
+        temporary = Path(handle.name)
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+
+
 def configure_opencode(path: Path | None = None, *, dry_run: bool = False) -> dict[str, Any]:
     target = (path or OPENCODE_CONFIG).expanduser()
     if target.exists():
@@ -166,21 +184,26 @@ def configure_opencode(path: Path | None = None, *, dry_run: bool = False) -> di
     litellm = provider.setdefault("litellm", {})
     if not isinstance(litellm, dict):
         raise ModelDockError("OpenCode litellm provider must be an object")
-    litellm.update(
-        {
-            "name": "LiteLLM (local gateway)",
-            "env": ["LITELLM_MASTER_KEY"],
-            "npm": "@ai-sdk/openai-compatible",
-            "api": OPENCODE_API,
-        }
-    )
+    if "api" in litellm and litellm["api"] != OPENCODE_API:
+        raise ModelDockError("OpenCode litellm provider already points at a different API; refusing to overwrite it")
+    if "npm" in litellm and litellm["npm"] != "@ai-sdk/openai-compatible":
+        raise ModelDockError("OpenCode litellm provider uses a different adapter; refusing to overwrite it")
+    litellm.setdefault("name", "LiteLLM (local gateway)")
+    litellm.setdefault("npm", "@ai-sdk/openai-compatible")
+    litellm.setdefault("api", OPENCODE_API)
+    if "env" not in litellm:
+        litellm["env"] = ["LITELLM_MASTER_KEY"]
+    elif not isinstance(litellm["env"], list):
+        raise ModelDockError("OpenCode litellm provider env must be an array")
+    elif "LITELLM_MASTER_KEY" not in litellm["env"]:
+        litellm["env"].append("LITELLM_MASTER_KEY")
     models = litellm.setdefault("models", {})
     if not isinstance(models, dict):
         raise ModelDockError("OpenCode litellm provider models must be an object")
     auto = models.setdefault("auto", {})
     if not isinstance(auto, dict):
         raise ModelDockError("OpenCode litellm auto model must be an object")
-    auto["name"] = "LiteLLM auto"
+    auto.setdefault("name", "LiteLLM auto")
     after["model"] = "litellm/auto"
 
     enabled = after.get("enabled_providers")
@@ -205,6 +228,7 @@ def configure_opencode(path: Path | None = None, *, dry_run: bool = False) -> di
             raise ModelDockError("OpenCode config validation failed after writing")
     return {
         "client": "opencode",
+        "status": "configured",
         "path": str(target),
         "changed": changed,
         "written": not dry_run,
@@ -213,6 +237,148 @@ def configure_opencode(path: Path | None = None, *, dry_run: bool = False) -> di
         "model": "litellm/auto",
         "api": OPENCODE_API,
     }
+
+
+def configure_hermes(path: Path | None = None, *, dry_run: bool = False) -> dict[str, Any]:
+    try:
+        import yaml
+    except ImportError as exc:  # pragma: no cover - package dependency normally supplies this
+        raise ModelDockError("PyYAML is required to configure Hermes") from exc
+
+    target = (path or HERMES_CONFIG).expanduser()
+    if target.exists():
+        try:
+            before = yaml.safe_load(target.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise ModelDockError(f"Hermes config is not valid YAML: {target}") from exc
+        if before is None:
+            before = {}
+        if not isinstance(before, dict):
+            raise ModelDockError("Hermes config root must be a mapping")
+    else:
+        before = {}
+
+    after = copy.deepcopy(before)
+    model = after.setdefault("model", {})
+    if not isinstance(model, dict):
+        raise ModelDockError("Hermes model config must be a mapping")
+    model.update(
+        {
+            "default": "auto",
+            "provider": "custom:ModelDock",
+            "base_url": HERMES_API,
+        }
+    )
+    if not model.get("api_key"):
+        model["api_key"] = "${LITELLM_MASTER_KEY}"
+
+    providers = after.setdefault("custom_providers", [])
+    if not isinstance(providers, list):
+        raise ModelDockError("Hermes custom_providers must be a list")
+    modeldock = next(
+        (entry for entry in providers if isinstance(entry, dict) and entry.get("name") == "ModelDock"),
+        None,
+    )
+    if modeldock is None:
+        modeldock = {"name": "ModelDock"}
+        providers.append(modeldock)
+    else:
+        expected = {
+            "base_url": HERMES_API,
+            "key_env": "LITELLM_MASTER_KEY",
+            "model": "auto",
+            "discover_models": False,
+        }
+        conflicts = [
+            key for key, value in expected.items() if key in modeldock and modeldock[key] != value
+        ]
+        if conflicts:
+            raise ModelDockError(
+                "Hermes ModelDock provider has conflicting values: " + ", ".join(sorted(conflicts))
+            )
+    modeldock.update(
+        {
+            "base_url": HERMES_API,
+            "key_env": "LITELLM_MASTER_KEY",
+            "model": "auto",
+            "discover_models": False,
+        }
+    )
+    catalog = modeldock.setdefault("models", {})
+    if not isinstance(catalog, dict):
+        raise ModelDockError("Hermes ModelDock provider models must be a mapping")
+    catalog.setdefault("auto", {"description": "ModelDock auto through LiteLLM"})
+
+    changed = _changed_paths(before, after)
+    if not dry_run:
+        _write_yaml(target, after)
+        try:
+            validated = yaml.safe_load(target.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise ModelDockError("Hermes config validation failed after writing") from exc
+        if not isinstance(validated, dict) or validated.get("model", {}).get("provider") != "custom:ModelDock":
+            raise ModelDockError("Hermes config validation failed after writing")
+    return {
+        "client": "hermes",
+        "status": "configured",
+        "path": str(target),
+        "changed": changed,
+        "written": not dry_run,
+        "preserved_unrelated_config": True,
+        "provider": "custom:ModelDock",
+        "model": "auto",
+        "api": HERMES_API,
+    }
+
+
+def manual_client_config(client: str) -> dict[str, Any]:
+    if client == "claude":
+        return {
+            "client": "claude",
+            "status": "manual",
+            "written": False,
+            "reason": "Claude Code exposes environment-based routing rather than a safe persistent provider catalog",
+            "steps": [
+                'export ANTHROPIC_BASE_URL="http://localhost:4000"',
+                'export ANTHROPIC_API_KEY="$LITELLM_MASTER_KEY"',
+                'export ANTHROPIC_MODEL="auto"',
+                'export ANTHROPIC_CUSTOM_MODEL_OPTION="auto"',
+                'export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME="ModelDock auto"',
+            ],
+        }
+    return {
+        "client": "cline",
+        "status": "manual",
+        "written": False,
+        "reason": "Cline stores provider credentials and settings in VS Code secret storage without a supported CLI-editable file",
+        "steps": [
+            "Open Cline provider settings in VS Code",
+            "Choose OpenAI Compatible",
+            "Set Base URL to http://localhost:4000/v1",
+            "Set Model ID to auto",
+            "Load LITELLM_MASTER_KEY into the Cline secret field without writing it to a file",
+        ],
+    }
+
+
+def configure_clients(
+    clients: list[str],
+    *,
+    dry_run: bool = False,
+    opencode_path: Path | None = None,
+    hermes_path: Path | None = None,
+) -> dict[str, Any]:
+    results: list[dict[str, Any]] = []
+    for client in clients:
+        if client == "opencode":
+            results.append(configure_opencode(opencode_path, dry_run=dry_run))
+        elif client == "hermes":
+            results.append(configure_hermes(hermes_path, dry_run=dry_run))
+        elif client in {"claude", "cline"}:
+            results.append(manual_client_config(client))
+        else:
+            raise ModelDockError(f"unsupported client: {client}")
+    return {"clients": results, "dry_run": dry_run}
 
 
 def run_setup(
@@ -257,8 +423,9 @@ def run_setup(
         "services": endpoint_health(endpoints, paths),
         "preserved_existing_state": True,
     }
-    if client == "opencode":
-        result["client"] = configure_opencode()
-    elif client:
-        raise ModelDockError(f"unsupported client setup: {client}")
+    from .registry import LiteLLMConfig
+
+    result["litellm"] = LiteLLMConfig(paths.config).configure_modeldock()
+    if client:
+        result["client"] = configure_clients([client] if client != "all" else ["opencode", "hermes", "claude", "cline"])
     return 0, result

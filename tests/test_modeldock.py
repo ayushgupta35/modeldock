@@ -166,6 +166,144 @@ class ModelDockUnitTests(unittest.TestCase):
         )
         self.assertFalse(config_path.exists())
 
+    def test_opencode_conflicting_provider_is_not_overwritten(self):
+        config_path = self.paths.root / "opencode.json"
+        config_path.write_text(
+            json.dumps({"provider": {"litellm": {"api": "https://other.invalid/v1"}}}),
+            encoding="utf-8",
+        )
+        self.assertEqual(main(["config", "opencode", "--path", str(config_path)]), 2)
+        self.assertIn("https://other.invalid/v1", config_path.read_text(encoding="utf-8"))
+
+    def test_multi_client_dry_run_reports_automated_and_manual_paths(self):
+        opencode_path = self.paths.root / "opencode.json"
+        hermes_path = self.paths.root / "hermes.yaml"
+        result = main(
+            [
+                "--json",
+                "config",
+                "--all",
+                "--dry-run",
+                "--opencode-path",
+                str(opencode_path),
+                "--hermes-path",
+                str(hermes_path),
+                "--litellm-path",
+                str(self.paths.root / "missing-litellm.yaml"),
+            ]
+        )
+        self.assertEqual(result, 0)
+        self.assertFalse(opencode_path.exists())
+        self.assertFalse(hermes_path.exists())
+
+    def test_hermes_config_preserves_unknown_sections_and_is_idempotent(self):
+        config_path = self.paths.root / "hermes.yaml"
+        config_path.write_text(
+            """
+model:
+  provider: custom
+  default: existing
+skills:
+  keep: true
+mcp:
+  servers:
+    - name: existing
+custom_providers:
+  - name: Existing
+    base_url: https://example.invalid/v1
+""".lstrip(),
+            encoding="utf-8",
+        )
+        args = ["--json", "config", "hermes", "--path", str(config_path)]
+        self.assertEqual(main(args), 0)
+        import yaml
+
+        first = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        self.assertTrue(first["skills"]["keep"])
+        self.assertEqual(first["mcp"]["servers"][0]["name"], "existing")
+        self.assertEqual(first["model"]["provider"], "custom:ModelDock")
+        self.assertEqual(first["custom_providers"][0]["name"], "Existing")
+        self.assertTrue(any(item["name"] == "ModelDock" for item in first["custom_providers"]))
+        self.assertTrue(config_path.with_name("hermes.yaml.bak").exists())
+        self.assertEqual(main(args), 0)
+        self.assertEqual(yaml.safe_load(config_path.read_text(encoding="utf-8")), first)
+
+    def test_hermes_conflicting_modeldock_provider_is_not_overwritten(self):
+        config_path = self.paths.root / "hermes.yaml"
+        config_path.write_text(
+            "custom_providers:\n"
+            "  - name: ModelDock\n"
+            "    base_url: https://other.invalid/v1\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(main(["config", "hermes", "--path", str(config_path)]), 2)
+        self.assertIn("https://other.invalid/v1", config_path.read_text(encoding="utf-8"))
+
+    def test_litellm_config_additive_merge_preserves_router_and_callbacks(self):
+        config_path = self.paths.root / "config.yaml"
+        config_path.write_text(
+            """
+model_list:
+  - model_name: auto
+    litellm_params:
+      model: ollama_chat/example
+  - model_name: customer-model
+    litellm_params:
+      model: openai/customer
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 3
+general_settings:
+  database_url: os.environ/DATABASE_URL
+  store_model_in_db: true
+litellm_settings:
+  callbacks:
+    - existing.callback
+""".lstrip(),
+            encoding="utf-8",
+        )
+        args = ["--json", "config", "litellm", "--path", str(config_path)]
+        self.assertEqual(main(args), 0)
+        import yaml
+
+        first = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        self.assertEqual(first["router_settings"]["num_retries"], 3)
+        self.assertEqual(first["general_settings"]["database_url"], "os.environ/DATABASE_URL")
+        self.assertEqual(first["litellm_settings"]["callbacks"][0], "existing.callback")
+        self.assertIn("adaptive_policy.proxy_handler_instance", first["litellm_settings"]["callbacks"])
+        self.assertTrue(any(item["model_name"] == "customer-model" for item in first["model_list"]))
+        self.assertTrue(any(item["model_name"] == "modeldock-auto" for item in first["model_list"]))
+        self.assertTrue(config_path.with_name("config.yaml.bak").exists())
+        self.assertEqual(main(args), 0)
+        self.assertEqual(yaml.safe_load(config_path.read_text(encoding="utf-8")), first)
+
+    def test_litellm_config_dry_run_is_read_only_when_missing(self):
+        config_path = self.paths.root / "missing-config.yaml"
+        self.assertEqual(main(["--json", "config", "litellm", "--path", str(config_path), "--dry-run"]), 0)
+        self.assertFalse(config_path.exists())
+
+    def test_litellm_config_rejects_missing_auto_deployment(self):
+        config_path = self.paths.root / "config.yaml"
+        config_path.write_text("model_list: []\n", encoding="utf-8")
+        self.assertEqual(main(["config", "litellm", "--path", str(config_path)]), 2)
+
+    def test_litellm_conflicting_alias_is_not_overwritten(self):
+        config_path = self.paths.root / "config.yaml"
+        config_path.write_text(
+            """
+model_list:
+  - model_name: auto
+    litellm_params:
+      model: ollama_chat/example
+  - model_name: modeldock-auto
+    litellm_params:
+      model: openai/other
+""".lstrip(),
+            encoding="utf-8",
+        )
+        self.assertEqual(main(["config", "litellm", "--path", str(config_path)]), 2)
+        self.assertIn("openai/other", config_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

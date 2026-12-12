@@ -45,15 +45,18 @@ credentials, logs, databases, and model files remain ignored.
 ```bash
 modeldock setup --dry-run
 modeldock setup --yes
-modeldock config opencode --dry-run
-modeldock config opencode
+modeldock config --all --dry-run
+modeldock config --all
 ```
 
 `setup` plans, confirms, or applies the existing full-stack installer
-idempotently; `config opencode` only merges the OpenCode LiteLLM provider and
-preserves unrelated settings. See [docs/installation.md](docs/installation.md)
-for prerequisites, backup behavior, automation, and the future Homebrew
-distribution roadmap. There is no ModelDock Homebrew tap yet.
+idempotently; `config --all` applies only additive migrations. OpenCode and
+Hermes are merged atomically, LiteLLM keeps its existing providers, callbacks,
+router, database, and observability settings, and Claude Code/Cline receive
+honest manual instructions because their settings are environment- or
+secret-store-backed. See [docs/installation.md](docs/installation.md) for
+backups, preservation guarantees, and the future Homebrew distribution
+roadmap. There is no ModelDock Homebrew tap yet.
 
 ## Core commands
 
@@ -72,6 +75,11 @@ modeldock route remove <registered-name>
 modeldock route use <registered-name>
 modeldock prewarm auto
 modeldock cache clear
+modeldock config opencode
+modeldock config hermes
+modeldock config claude
+modeldock config cline
+modeldock config litellm
 ```
 
 Every command has `--help`, safe nonzero errors, JSON output via the global

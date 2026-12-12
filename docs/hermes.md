@@ -17,6 +17,18 @@ directory is on `PATH`.
 
 ## Configure
 
+ModelDock can add the provider without replacing the rest of the Hermes
+profile:
+
+```bash
+modeldock config hermes --dry-run
+modeldock config hermes
+```
+
+The merge keeps existing skills, MCP servers, tools, plugins, providers, and
+unknown YAML fields, creates a `.bak` before writing, and selects the named
+`custom:ModelDock` provider with model `auto`. Repeated runs are idempotent.
+
 Hermes supports a custom OpenAI-compatible endpoint. Configure the user-level
 profile with:
 

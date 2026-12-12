@@ -21,6 +21,13 @@ brew install --cask claude-code
 
 ## Configure
 
+`modeldock config claude` reports the safe environment setup but does not write
+credentials or pretend Claude Code has a persistent provider catalog:
+
+```bash
+modeldock config claude
+```
+
 Set these variables in the shell environment used to launch Claude Code:
 
 ```bash

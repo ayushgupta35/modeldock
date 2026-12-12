@@ -22,16 +22,29 @@ state, and service readiness.
 
 ```text
 modeldock setup --dry-run
-modeldock setup [--yes] [--client opencode]
-modeldock config opencode [--dry-run] [--path <file>]
-modeldock client configure opencode [--dry-run] [--path <file>]
+modeldock setup [--yes] [--client all|opencode|hermes|claude|cline]
+modeldock config --all [--dry-run]
+modeldock config opencode|hermes [--dry-run] [--path <file>]
+modeldock config claude|cline [--dry-run]
+modeldock config litellm [--dry-run] [--path <file>]
+modeldock client configure all|opencode|hermes|claude|cline|litellm
 ```
 
 `setup --dry-run` is read-only. Without `--yes`, a real setup asks for
 confirmation when attached to a terminal and refuses noninteractive changes.
 The command reuses existing runtime state and delegates service installation
-to the repository's existing installer. `config opencode` is client-only and
-does not start services.
+to the repository's existing installer. Client configuration is additive:
+OpenCode and Hermes are written with atomic backups, existing unknown keys,
+skills, MCPs, tools, providers, and credentials are preserved, and repeated
+runs are idempotent. Claude Code is environment-only and Cline uses VS Code
+secret storage, so those commands make no unsafe file edits and print manual
+steps instead of claiming success.
+
+`config litellm` is also additive. It registers the adaptive pre-call hook and
+a namespaced `modeldock-auto` alias only when the existing `auto` deployment
+is present. Existing LiteLLM model lists, routers, callbacks, database,
+logging, credentials, and observability settings are never replaced. A
+missing or conflicting required shape fails clearly; use `--dry-run` first.
 
 ## Models
 

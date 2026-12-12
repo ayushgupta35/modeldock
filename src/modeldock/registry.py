@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import copy
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -78,7 +81,7 @@ class LiteLLMConfig:
         else:
             value = {}
         if not isinstance(value, dict):
-            value = {}
+            raise ModelDockError("LiteLLM runtime config root must be a mapping")
         value.setdefault("model_list", [])
         if not isinstance(value["model_list"], list):
             raise ModelDockError("LiteLLM config model_list is not a list")
@@ -88,9 +91,106 @@ class LiteLLMConfig:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         backup_once(self.path)
         text = yaml.safe_dump(value, sort_keys=False) if yaml is not None else ""
-        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        temporary.write_text(text, encoding="utf-8")
-        temporary.replace(self.path)
+        mode = self.path.stat().st_mode & 0o777 if self.path.exists() else 0o600
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=self.path.parent, prefix=f".{self.path.name}.", delete=False
+        ) as handle:
+            handle.write(text)
+            temporary = Path(handle.name)
+        os.chmod(temporary, mode)
+        os.replace(temporary, self.path)
+
+    @staticmethod
+    def _changed_paths(before: Any, after: Any, prefix: str = "") -> list[str]:
+        if isinstance(before, dict) and isinstance(after, dict):
+            paths: list[str] = []
+            for key in sorted(set(before) | set(after)):
+                child = f"{prefix}.{key}" if prefix else str(key)
+                if key not in before:
+                    paths.append(child)
+                elif key not in after:
+                    paths.append(child)
+                else:
+                    paths.extend(LiteLLMConfig._changed_paths(before[key], after[key], child))
+            return paths
+        if isinstance(before, list) and isinstance(after, list):
+            if before == after:
+                return []
+            return [prefix or "$"]
+        if before != after:
+            return [prefix or "$"]
+        return []
+
+    def configure_modeldock(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """Add ModelDock's hook and a namespaced alias without replacing LiteLLM state."""
+        if not self.path.exists() and dry_run:
+            return {
+                "client": "litellm",
+                "status": "blocked",
+                "path": str(self.path),
+                "changed": ["litellm_settings.callbacks", "model_list.modeldock-auto"],
+                "written": False,
+                "dry_run": True,
+                "preserved_unrelated_config": True,
+                "reason": "existing LiteLLM config with an auto deployment is required before migration",
+            }
+        if not self.path.exists():
+            raise ModelDockError(f"LiteLLM config does not exist: {self.path}")
+        value = self._load()
+        before = copy.deepcopy(value)
+        settings = value.setdefault("litellm_settings", {})
+        if not isinstance(settings, dict):
+            raise ModelDockError("LiteLLM litellm_settings must be a mapping")
+        callbacks = settings.setdefault("callbacks", [])
+        if not isinstance(callbacks, list):
+            raise ModelDockError("LiteLLM litellm_settings.callbacks must be a list")
+        callback = "adaptive_policy.proxy_handler_instance"
+        if callback not in callbacks:
+            callbacks.append(callback)
+
+        rows = value["model_list"]
+        auto = next(
+            (row for row in rows if isinstance(row, dict) and row.get("model_name") == "auto"),
+            None,
+        )
+        if auto is None or not isinstance(auto.get("litellm_params"), dict):
+            raise ModelDockError(
+                "cannot add the ModelDock LiteLLM alias because the existing auto deployment is missing"
+            )
+        alias_names = {"modeldock-auto", "modeldock/auto"}
+        existing_alias = next(
+            (row for row in rows if isinstance(row, dict) and row.get("model_name") in alias_names),
+            None,
+        )
+        if existing_alias is not None:
+            if existing_alias.get("litellm_params") != auto.get("litellm_params"):
+                raise ModelDockError(
+                    "LiteLLM modeldock-auto already exists with different settings; refusing to overwrite it"
+                )
+        else:
+            alias = copy.deepcopy(auto)
+            alias["model_name"] = "modeldock-auto"
+            rows.append(alias)
+
+        changed = self._changed_paths(before, value)
+        if changed and not dry_run:
+            self._save(value)
+            validated = self._load()
+            if "adaptive_policy.proxy_handler_instance" not in validated.get("litellm_settings", {}).get(
+                "callbacks", []
+            ):
+                raise ModelDockError("LiteLLM config validation failed after writing")
+        return {
+            "client": "litellm",
+            "status": "configured" if changed else "unchanged",
+            "path": str(self.path),
+            "changed": changed,
+            "written": bool(changed and not dry_run),
+            "dry_run": dry_run,
+            "preserved_unrelated_config": True,
+            "callback": callback,
+            "model_alias": "modeldock-auto",
+        }
 
     def register(self, name: str, provider_model: str, *, api_base: str | None = None, num_ctx: int = 8192) -> bool:
         value = self._load()
