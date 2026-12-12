@@ -1,1 +1,2 @@
 litellm[proxy]==1.111.1
+PyYAML>=6,<7

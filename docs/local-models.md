@@ -1,9 +1,26 @@
 # Local model imports
 
-The base install uses the small Ollama deployment selected by
-`OLLAMA_MODEL`, defaulting to `qwen2.5-coder:3b`. Additional local models may
-be downloaded and imported into Ollama without placing model files in the
-repository.
+The base install uses the Ollama deployment selected by `OLLAMA_MODEL`.
+Additional local models may be downloaded and imported into Ollama without
+placing model files in the repository.
+
+For a registered Ollama tag, ModelDock performs the safe inventory,
+registration, and connectivity steps:
+
+```bash
+modeldock model add ollama:<tag>
+modeldock model test <tag>
+```
+
+For Hugging Face, select the exact file first. ModelDock refuses to guess a
+quantization or download an unspecified repository base:
+
+```bash
+modeldock model add hf:<owner/repo> --file <explicit-file>
+```
+
+Non-GGUF artifacts may still require a model-specific conversion/import step.
+ModelDock records that state rather than pretending the artifact is runnable.
 
 ## Safe local import pattern
 

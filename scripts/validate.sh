@@ -12,11 +12,14 @@ required=(
   .env.example
   .gitignore
   requirements.txt
+  pyproject.toml
   config/config.example.yaml
   docs/architecture.md
   docs/adaptive.md
+  docs/cli.md
   docs/evaluation.md
   docs/local-models.md
+  docs/testing.md
   docs/lite-cli.md
   docs/openrouter.md
   docs/cline.md
@@ -24,6 +27,7 @@ required=(
   docs/claude-code.md
   docs/hermes.md
   docs/retention.md
+  docs/release.md
   docs/discoverability.md
   deploy/launchd/local.ollama.serve.plist.template
   deploy/launchd/local.litellm.router.plist.template
@@ -42,8 +46,19 @@ required=(
   scripts/set-active-model.sh
   scripts/configure-openrouter.sh
   scripts/check-secrets.sh
+  scripts/evaluate-modeldock.py
+  scripts/test-cli-live.sh
+  src/modeldock/__init__.py
+  src/modeldock/__main__.py
+  src/modeldock/cli.py
+  src/modeldock/errors.py
+  src/modeldock/http.py
+  src/modeldock/registry.py
+  src/modeldock/runtime.py
+  src/modeldock/sources.py
   tests/test_adaptive_policy.py
   tests/test_evaluate_adaptive.py
+  tests/test_modeldock.py
 )
 
 for relative in "${required[@]}"; do
@@ -56,6 +71,10 @@ done
 for script in "$ROOT"/scripts/*.sh; do
   bash -n "$script"
 done
+
+python3 -m py_compile "$ROOT"/src/modeldock/*.py "$ROOT"/scripts/evaluate-modeldock.py
+PYTHONPATH="$ROOT/src:$ROOT/scripts" python3 -m unittest discover \
+  -s "$ROOT/tests" -p 'test_*.py' >/dev/null
 
 if command -v ruby >/dev/null 2>&1; then
   ruby -e 'require "yaml"; YAML.load_file(ARGV.fetch(0))' \
@@ -84,9 +103,12 @@ grep -q 'Tracked files contain templates and scripts only' "$ROOT/docs/architect
 grep -q 'docs/prewarm.md' "$ROOT/README.md"
 grep -q 'docs/adaptive.md' "$ROOT/README.md"
 grep -q 'docs/evaluation.md' "$ROOT/README.md"
+grep -q 'docs/cli.md' "$ROOT/README.md"
+grep -q 'docs/testing.md' "$ROOT/README.md"
 grep -q 'docs/openrouter.md' "$ROOT/README.md"
 grep -q 'docs/lite-cli.md' "$ROOT/README.md"
 grep -q 'docs/discoverability.md' "$ROOT/README.md"
+grep -q 'docs/release.md' "$ROOT/README.md"
 grep -q 'ayushgupta35/ollama-litellm-router' "$ROOT/README.md"
 grep -q 'CONTRIBUTING.md' "$ROOT/README.md"
 grep -q 'SECURITY.md' "$ROOT/README.md"
@@ -138,6 +160,8 @@ grep -q 'async_pre_call_hook' "$ROOT/scripts/adaptive_policy.py"
 grep -q 'LITELLM_ADAPTIVE_UNLOAD_ON_PRESSURE' "$ROOT/docs/adaptive.md"
 grep -q 'input-rate-per-million' "$ROOT/scripts/evaluate-adaptive.py"
 grep -q 'cold_request_latency_ms' "$ROOT/scripts/evaluate-adaptive.py"
+grep -q 'modeldock' "$ROOT/pyproject.toml"
+grep -q 'model add' "$ROOT/README.md"
 if grep -R -n -E 'auto-(3b|7b|14b)|local-qwen-coder' \
   "$ROOT/README.md" "$ROOT/config" "$ROOT/docs" "$ROOT/scripts" \
   --exclude='validate.sh' >/dev/null 2>&1; then

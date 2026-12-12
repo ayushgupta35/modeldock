@@ -1,0 +1,413 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from .errors import ModelDockError
+from .http import (
+    ServiceEndpoints,
+    chat,
+    endpoint_health,
+    lite_models,
+    ollama_delete,
+    ollama_ps,
+    ollama_pull,
+    ollama_show,
+    ollama_tags,
+)
+from .registry import LiteLLMConfig, ModelRegistry, RouteStore
+from .runtime import RuntimePaths, resolve_runtime_dir
+from .sources import ModelSource, download_hf, hf_resolve_url
+
+
+def _hardware() -> dict[str, Any]:
+    result: dict[str, Any] = {"platform": platform.platform(), "machine": platform.machine()}
+    if sys.platform == "darwin":
+        try:
+            result["memory_bytes"] = int(
+                subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True).strip()
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    usage = shutil.disk_usage(Path.cwd())
+    result["free_disk_bytes"] = usage.free
+    return result
+
+
+def _safe_model_name(source: ModelSource, requested: str | None) -> str:
+    if requested:
+        if not requested.strip() or any(char in requested for char in "\r\n\t"):
+            raise ModelDockError("model name must be a single line")
+        return requested.strip()
+    return source.value if source.kind == "ollama" else f"hf:{source.value}"
+
+
+def _print(value: Any, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
+        return
+    if isinstance(value, str):
+        print(value)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(item, (dict, list)):
+                print(f"{key}: {json.dumps(item, ensure_ascii=False, sort_keys=True)}")
+            else:
+                print(f"{key}: {item}")
+        return
+    for item in value:
+        print(item)
+
+
+def _model_test(
+    paths: RuntimePaths,
+    endpoints: ServiceEndpoints,
+    model: str,
+    prompt: str,
+    timeout: float,
+) -> dict[str, Any]:
+    response, latency_ms = chat(endpoints, paths, model, prompt, timeout=timeout)
+    choices = response.get("choices", [])
+    if not choices:
+        raise ModelDockError("LiteLLM returned no choices")
+    message = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
+    content = message.get("content", "") if isinstance(message, dict) else ""
+    output_chars = len(content) if isinstance(content, str) else 0
+    usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
+    return {
+        "model": model,
+        "ok": True,
+        "latency_ms": latency_ms,
+        "output_preview": content[:120] if isinstance(content, str) else "",
+        "output_characters": output_chars,
+        "estimated_output_tokens": max(1, (output_chars + 3) // 4) if output_chars else 0,
+        "usage_available": bool(usage),
+        "usage": usage,
+    }
+
+
+def _require_record(registry: ModelRegistry, name: str) -> dict[str, Any]:
+    record = registry.find(name)
+    if record is None and name != "auto":
+        raise ModelDockError(f"model is not registered: {name}")
+    return record or {"name": "auto", "source": "configured", "kind": "local"}
+
+
+def _cmd_doctor(paths: RuntimePaths, endpoints: ServiceEndpoints, as_json: bool) -> int:
+    health = endpoint_health(endpoints, paths)
+    result = {
+        "runtime_dir": str(paths.root),
+        "config_exists": paths.config.is_file(),
+        "platform": platform.system(),
+        "python": platform.python_version(),
+        "hardware": _hardware(),
+        "services": health,
+    }
+    _print(result, as_json)
+    return 0 if all(item.get("ready") for item in health.values() if isinstance(item, dict) and "ready" in item) else 1
+
+
+def _cmd_status(paths: RuntimePaths, endpoints: ServiceEndpoints, registry: ModelRegistry, routes: RouteStore, as_json: bool) -> int:
+    result = {
+        "runtime_dir": str(paths.root),
+        "active_route": routes.get().get("active", "auto"),
+        "route_pool": routes.get().get("pool", []),
+        "registered_models": registry.list(),
+        "services": endpoint_health(endpoints, paths),
+    }
+    _print(result, as_json)
+    return 0
+
+
+def _cmd_model_list(paths: RuntimePaths, endpoints: ServiceEndpoints, registry: ModelRegistry, as_json: bool) -> int:
+    result: dict[str, Any] = {"registered": registry.list(), "ollama": [], "litellm": []}
+    warnings: list[str] = []
+    try:
+        result["ollama"] = ollama_tags(endpoints)
+    except ModelDockError as exc:
+        warnings.append(str(exc))
+    try:
+        result["litellm"] = lite_models(endpoints, paths)
+    except ModelDockError as exc:
+        warnings.append(str(exc))
+    if warnings:
+        result["warnings"] = warnings
+    _print(result, as_json)
+    return 0
+
+
+def _cmd_model_add(args: argparse.Namespace, paths: RuntimePaths, endpoints: ServiceEndpoints, registry: ModelRegistry, as_json: bool) -> int:
+    source = ModelSource.parse(args.source)
+    name = _safe_model_name(source, args.name)
+    config = LiteLLMConfig(paths.config)
+    result: dict[str, Any] = {"name": name, "source": f"{source.kind}:{source.value}", "dry_run": args.dry_run}
+
+    if source.kind == "ollama":
+        installed = False
+        try:
+            installed = any(item.get("name") == source.value for item in ollama_tags(endpoints))
+        except ModelDockError as exc:
+            if not args.dry_run:
+                raise
+            result["inventory_warning"] = str(exc)
+        if not installed and not args.no_pull and not args.dry_run:
+            result["pull"] = ollama_pull(endpoints, source.value)
+            installed = True
+        if not installed and not args.dry_run:
+            raise ModelDockError(f"Ollama model is not installed: {source.value}")
+        result["installed"] = installed
+        record = {
+            "name": name,
+            "source": f"ollama:{source.value}",
+            "kind": "local",
+            "provider_model": f"ollama_chat/{source.value}",
+            "ollama_tag": source.value,
+            "context_tokens": args.context,
+        }
+        if not args.dry_run:
+            registry.upsert(record)
+            result["config_changed"] = config.register(
+                name,
+                record["provider_model"],
+                api_base=endpoints.ollama,
+                num_ctx=args.context,
+            )
+            result["recorded"] = True
+        else:
+            result["recorded"] = False
+        _print(result, as_json)
+        return 0
+
+    if not args.file:
+        raise ModelDockError("Hugging Face model add requires explicit --file; refusing to guess a large artifact")
+    artifact = Path(args.file).expanduser()
+    if args.dry_run:
+        result["download_url"] = hf_resolve_url(source.value, args.file, args.revision)
+        result["artifact"] = str(artifact)
+        _print(result, as_json)
+        return 0
+    destination = paths.root / "model-cache" / source.value / artifact.name
+    if artifact.is_file():
+        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        shutil.copy2(artifact, destination)
+        digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+        size = destination.stat().st_size
+    else:
+        destination, size, digest = download_hf(source.value, args.file, destination, args.revision)
+    record = {
+        "name": name,
+        "source": f"hf:{source.value}",
+        "kind": "local",
+        "artifact_path": str(destination),
+        "artifact_bytes": size,
+        "sha256": digest,
+        "provider_model": None,
+        "import_required": True,
+        "context_tokens": args.context,
+    }
+    registry.upsert(record)
+    result.update({"recorded": True, "artifact": str(destination), "bytes": size, "sha256": digest, "import_required": True})
+    _print(result, as_json)
+    return 0
+
+
+def _cmd_model_test(args: argparse.Namespace, paths: RuntimePaths, endpoints: ServiceEndpoints, registry: ModelRegistry, as_json: bool) -> int:
+    _require_record(registry, args.model)
+    result = _model_test(paths, endpoints, args.model, args.prompt, args.timeout)
+    _print(result, as_json)
+    return 0
+
+
+def _cmd_model_remove(args: argparse.Namespace, paths: RuntimePaths, endpoints: ServiceEndpoints, registry: ModelRegistry, routes: RouteStore, as_json: bool) -> int:
+    if args.model == "auto":
+        raise ModelDockError("the stable auto model cannot be removed")
+    record = registry.find(args.model)
+    if record is None:
+        _print(
+            {"removed": False, "config_changed": False, "model": args.model, "local_artifact_deleted": False},
+            as_json,
+        )
+        return 0
+    if args.model in routes.get().get("pool", []) or routes.get().get("active") == args.model:
+        raise ModelDockError("remove the model from routes before unregistering it")
+    removed = registry.remove(args.model)
+    changed = LiteLLMConfig(paths.config).remove(args.model) if removed else False
+    result = {"removed": bool(removed), "config_changed": changed, "model": args.model, "local_artifact_deleted": False}
+    if args.delete_local and record.get("artifact_path"):
+        artifact = Path(str(record["artifact_path"])).resolve()
+        if artifact.is_file() and paths.root.resolve() in artifact.parents:
+            artifact.unlink()
+            result["local_artifact_deleted"] = True
+    if args.delete_local and record.get("ollama_tag"):
+        ollama_delete(endpoints, str(record["ollama_tag"]))
+        result["ollama_model_deleted"] = True
+    _print(result, as_json)
+    return 0
+
+
+def _cmd_route(args: argparse.Namespace, paths: RuntimePaths, endpoints: ServiceEndpoints, registry: ModelRegistry, routes: RouteStore, as_json: bool) -> int:
+    value = routes.get()
+    if args.route_command == "status":
+        _print(value, as_json)
+        return 0
+    if args.route_command == "use":
+        _require_record(registry, args.model)
+        value["active"] = args.model
+        _print(routes.save(value), as_json)
+        return 0
+    if args.route_command == "add":
+        _require_record(registry, args.model)
+        if not args.skip_test:
+            _model_test(paths, endpoints, args.model, "Reply with exactly: OK", args.timeout)
+        value["pool"] = sorted(set(value.get("pool", []) + [args.model]))
+        _print(routes.save(value), as_json)
+        return 0
+    if args.model == "auto":
+        raise ModelDockError("auto is the stable route and cannot be removed from the adaptive pool")
+    value["pool"] = [item for item in value.get("pool", []) if item != args.model]
+    if value.get("active") == args.model:
+        value["active"] = "auto"
+    _print(routes.save(value), as_json)
+    return 0
+
+
+def _cmd_eval(args: argparse.Namespace, paths: RuntimePaths, endpoints: ServiceEndpoints, registry: ModelRegistry, as_json: bool) -> int:
+    record = _require_record(registry, args.model)
+    result = _model_test(paths, endpoints, args.model, args.prompt, args.timeout)
+    result.update(
+        {
+            "hardware": _hardware(),
+            "source": record.get("source"),
+            "privacy_default": "local",
+            "routing_contract": "auto preserved",
+        }
+    )
+    _print(result, as_json)
+    return 0
+
+
+def _cmd_prewarm(args: argparse.Namespace, paths: RuntimePaths, endpoints: ServiceEndpoints, registry: ModelRegistry, routes: RouteStore, as_json: bool) -> int:
+    model = args.model or routes.get().get("active", "auto")
+    _require_record(registry, model)
+    response, latency_ms = chat(
+        endpoints,
+        paths,
+        model,
+        "Reply with exactly: OK",
+        timeout=args.timeout,
+        keep_alive=args.keep_alive,
+    )
+    result = {"model": model, "latency_ms": latency_ms, "prewarmed": bool(response.get("choices"))}
+    _print(result, as_json)
+    return 0
+
+
+def _cmd_cache_clear(paths: RuntimePaths, as_json: bool) -> int:
+    removed = 0
+    if paths.cache.exists():
+        for child in paths.cache.iterdir():
+            if child.is_file():
+                child.unlink()
+                removed += 1
+    _print({"removed_files": removed}, as_json)
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="modeldock", description="Install, test, route, and prewarm local or optional cloud models.")
+    parser.add_argument("--runtime-dir", help="runtime state directory (default: existing .runtime or ~/.modeldock)")
+    parser.add_argument("--ollama-url", help="Ollama base URL")
+    parser.add_argument("--litellm-url", help="LiteLLM base URL")
+    parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("doctor", help="check runtime, services, and credential presence")
+    sub.add_parser("status", help="show service and ModelDock state")
+    model = sub.add_parser("model", help="manage model sources and registrations")
+    model_sub = model.add_subparsers(dest="model_command", required=True)
+    model_sub.add_parser("list", help="list registered and discoverable models")
+    add = model_sub.add_parser("add", help="add an explicit ollama:<tag> or hf:<repo> source")
+    add.add_argument("source")
+    add.add_argument("--name")
+    add.add_argument("--file", help="explicit Hugging Face filename")
+    add.add_argument("--revision", default="main")
+    add.add_argument("--context", type=int, default=8192)
+    add.add_argument("--no-pull", action="store_true")
+    add.add_argument("--dry-run", action="store_true")
+    test = model_sub.add_parser("test", help="send a harmless completion through LiteLLM")
+    test.add_argument("model")
+    test.add_argument("--prompt", default="Reply with exactly: OK")
+    test.add_argument("--timeout", type=float, default=120)
+    remove = model_sub.add_parser("remove", help="unregister a model without deleting local weights")
+    remove.add_argument("model")
+    remove.add_argument("--delete-local", action="store_true")
+    route = sub.add_parser("route", help="manage the ModelDock adaptive route state")
+    route_sub = route.add_subparsers(dest="route_command", required=True)
+    route_sub.add_parser("status", help="show active route and adaptive pool")
+    use = route_sub.add_parser("use", help="set the active ModelDock route")
+    use.add_argument("model")
+    add_route = route_sub.add_parser("add", help="promote a registered model into the adaptive pool")
+    add_route.add_argument("model")
+    add_route.add_argument("--skip-test", action="store_true")
+    add_route.add_argument("--timeout", type=float, default=120)
+    remove_route = route_sub.add_parser("remove", help="remove a model from the adaptive pool")
+    remove_route.add_argument("model")
+    evaluate = sub.add_parser("eval", help="run a quick live compatibility and latency evaluation")
+    evaluate.add_argument("model")
+    evaluate.add_argument("--prompt", default="Reply with exactly: OK")
+    evaluate.add_argument("--timeout", type=float, default=120)
+    prewarm = sub.add_parser("prewarm", help="warm a model through the LiteLLM gateway")
+    prewarm.add_argument("model", nargs="?")
+    prewarm.add_argument("--keep-alive", default=os.environ.get("LITELLM_PREWARM_KEEP_ALIVE", "30m"))
+    prewarm.add_argument("--timeout", type=float, default=120)
+    cache = sub.add_parser("cache", help="manage safe local cache metadata")
+    cache_sub = cache.add_subparsers(dest="cache_command", required=True)
+    cache_sub.add_parser("clear", help="clear ModelDock cache files only")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    paths = RuntimePaths(resolve_runtime_dir(args.runtime_dir))
+    endpoints = ServiceEndpoints(
+        args.ollama_url.rstrip("/") if args.ollama_url else ServiceEndpoints.from_env().ollama,
+        args.litellm_url.rstrip("/") if args.litellm_url else ServiceEndpoints.from_env().litellm,
+    )
+    registry = ModelRegistry(paths)
+    routes = RouteStore(paths)
+    try:
+        if args.command == "doctor":
+            return _cmd_doctor(paths, endpoints, args.json)
+        if args.command == "status":
+            return _cmd_status(paths, endpoints, registry, routes, args.json)
+        if args.command == "model":
+            if args.model_command == "list":
+                return _cmd_model_list(paths, endpoints, registry, args.json)
+            if args.model_command == "add":
+                return _cmd_model_add(args, paths, endpoints, registry, args.json)
+            if args.model_command == "test":
+                return _cmd_model_test(args, paths, endpoints, registry, args.json)
+            return _cmd_model_remove(args, paths, endpoints, registry, routes, args.json)
+        if args.command == "route":
+            return _cmd_route(args, paths, endpoints, registry, routes, args.json)
+        if args.command == "eval":
+            return _cmd_eval(args, paths, endpoints, registry, args.json)
+        if args.command == "prewarm":
+            return _cmd_prewarm(args, paths, endpoints, registry, routes, args.json)
+        return _cmd_cache_clear(paths, args.json)
+    except ModelDockError as exc:
+        print(f"modeldock: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("modeldock: interrupted", file=sys.stderr)
+        return 130

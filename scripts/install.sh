@@ -84,6 +84,7 @@ if [[ ! -x "$RUNTIME_DIR/.venv/bin/python" ]]; then
 fi
 "$RUNTIME_DIR/.venv/bin/python" -m pip install --upgrade pip
 "$RUNTIME_DIR/.venv/bin/python" -m pip install -r "$REPO_ROOT/requirements.txt"
+"$RUNTIME_DIR/.venv/bin/python" -m pip install "$REPO_ROOT"
 
 if [[ ! -f "$RUNTIME_DIR/config.yaml" ]]; then
   "$PYTHON_BIN" - "$REPO_ROOT/config/config.example.yaml" "$RUNTIME_DIR/config.yaml" "$OLLAMA_MODEL" <<'PY'

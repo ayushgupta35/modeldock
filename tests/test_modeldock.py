@@ -1,0 +1,113 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
+
+from modeldock.cli import main  # noqa: E402
+from modeldock.errors import ModelDockError  # noqa: E402
+from modeldock.registry import LiteLLMConfig, ModelRegistry, RouteStore  # noqa: E402
+from modeldock.runtime import RuntimePaths  # noqa: E402
+from modeldock.sources import ModelSource, hf_resolve_url, resource_fit  # noqa: E402
+
+
+class ModelDockUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        self.paths = RuntimePaths(Path(self.tempdir.name))
+
+    def test_source_parser_requires_explicit_kind(self):
+        self.assertEqual(ModelSource.parse("ollama:example:7b").kind, "ollama")
+        self.assertEqual(ModelSource.parse("hf:owner/repo").value, "owner/repo")
+        with self.assertRaises(ModelDockError):
+            ModelSource.parse("owner/repo")
+        with self.assertRaises(ModelDockError):
+            ModelSource.parse("hf:owner/../repo")
+
+    def test_registry_and_routes_are_atomic_and_idempotent(self):
+        registry = ModelRegistry(self.paths)
+        record = {"name": "example", "source": "ollama:example", "kind": "local"}
+        registry.upsert(record)
+        registry.upsert(record)
+        self.assertEqual(registry.list(), [record])
+        routes = RouteStore(self.paths)
+        state = routes.save({"active": "example", "pool": ["example", "example"]})
+        self.assertEqual(state, {"version": 1, "active": "example", "pool": ["example"]})
+
+    def test_config_registration_and_auto_removal_guard(self):
+        config = self.paths.config
+        config.write_text(
+            "model_list:\n  - model_name: auto\n    litellm_params:\n      model: ollama_chat/example\n",
+            encoding="utf-8",
+        )
+        editor = LiteLLMConfig(config)
+        self.assertTrue(editor.register("example", "ollama_chat/example"))
+        self.assertFalse(editor.register("example", "ollama_chat/example"))
+        with self.assertRaises(ModelDockError):
+            editor.remove("auto")
+        self.assertTrue(config.with_name("config.yaml.bak").exists())
+
+    def test_cli_help_and_isolated_cache_clear(self):
+        with self.assertRaises(SystemExit) as raised:
+            main(["--help"])
+        self.assertEqual(raised.exception.code, 0)
+        self.assertEqual(main(["--runtime-dir", str(self.paths.root), "--json", "cache", "clear"]), 0)
+
+    def test_cli_model_add_dry_run_does_not_call_provider(self):
+        with patch("modeldock.cli.ollama_tags", side_effect=ModelDockError("not reachable")):
+            result = main(
+                [
+                    "--runtime-dir",
+                    str(self.paths.root),
+                    "--json",
+                    "model",
+                    "add",
+                    "ollama:example:7b",
+                    "--dry-run",
+                ]
+            )
+        self.assertEqual(result, 0)
+        self.assertFalse(self.paths.registry.exists())
+
+    def test_cli_route_promotion_requires_registration(self):
+        result = main(["--runtime-dir", str(self.paths.root), "route", "add", "missing", "--skip-test"])
+        self.assertEqual(result, 2)
+
+    def test_cli_model_remove_is_idempotent_for_unknown_model(self):
+        self.assertEqual(main(["--runtime-dir", str(self.paths.root), "--json", "model", "remove", "missing"]), 0)
+        self.assertEqual(main(["--runtime-dir", str(self.paths.root), "model", "remove", "auto"]), 2)
+
+    def test_resource_fit_rejects_unknown_size_and_safe_hugging_face_paths(self):
+        fit = resource_fit(0, self.paths.root)
+        self.assertFalse(fit.fits)
+        self.assertIn("unknown", fit.reason)
+        self.assertEqual(
+            hf_resolve_url("owner/repo", "nested/model.gguf", "main"),
+            "https://huggingface.co/owner/repo/resolve/main/nested/model.gguf?download=true",
+        )
+        with self.assertRaises(ModelDockError):
+            hf_resolve_url("owner/repo", "../model.gguf")
+
+    def test_cli_model_test_surfaces_missing_key_without_leaking_one(self):
+        registry = ModelRegistry(self.paths)
+        registry.upsert({"name": "example", "source": "ollama:example", "kind": "local"})
+        with patch.dict("os.environ", {}, clear=True):
+            result = main(["--runtime-dir", str(self.paths.root), "model", "test", "example"])
+        self.assertEqual(result, 2)
+
+    def test_cli_eval_uses_mocked_provider(self):
+        registry = ModelRegistry(self.paths)
+        registry.upsert({"name": "example", "source": "ollama:example", "kind": "local"})
+        with patch(
+            "modeldock.cli._model_test",
+            return_value={"model": "example", "ok": True, "latency_ms": 12.3},
+        ):
+            result = main(["--runtime-dir", str(self.paths.root), "--json", "eval", "example"])
+        self.assertEqual(result, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,6 +2,7 @@
 
 ```mermaid
 flowchart LR
+    CLI[ModelDock CLI] -->|inspect + mutate runtime state| S[(Ignored runtime state)]
     Cline[Cline / VS Code] -->|OpenAI-compatible /v1| L[LiteLLM]
     OpenCode[OpenCode] -->|OpenAI-compatible /v1| L
     Hermes[Hermes] -->|OpenAI-compatible /v1| L
@@ -17,6 +18,11 @@ flowchart LR
     D --> O
 ```
 
+ModelDock is the installable lifecycle and decision utility around the
+existing gateway. Its registry, route state, checksums, and reversible config
+backups live under ignored runtime state; it does not put model weights,
+credentials, or generated configuration in the repository.
+
 ## Request path
 
 Cline, OpenCode, Hermes, and compatible Lite CLI commands use
@@ -27,7 +33,7 @@ the client appends `/v1/messages`.
 The public model id is `auto`. In the base configuration it maps to
 `ollama_chat/<OLLAMA_MODEL>` at the local Ollama endpoint. Optional OpenRouter
 onboarding replaces that single route with LiteLLM's heuristic complexity
-router. Additional local models can be registered in ignored runtime
+router. Additional user-selected local models can be registered in ignored runtime
 configuration without changing the public `auto` contract.
 
 The optional adaptive policy hook runs before the provider call. It may
