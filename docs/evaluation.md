@@ -39,6 +39,9 @@ per sample. It does not unload models, stop launchd, or force a cold load.
 **Evaluation commit:** `ac6f8a8ba5336f306e7abacf62bcc4a5b408e089`  
 **Hardware:** Apple Silicon arm64 macOS, 16 GiB unified-memory fixture,
 Python 3.11.7  
+**Configuration:** generated `.runtime/config.yaml`; offline policy probes use the
+client-facing `auto` contract and do not call a provider; live samples use the
+authenticated local LiteLLM `auto` route.
 **Fixture sample size:** 1 synthetic coding-agent context  
 **Live warm sample size:** 5 authenticated local requests
 
@@ -60,6 +63,13 @@ representative average conversation.
 | Critical-memory, cloud opt-in | local/default | `Amazon Ergo` example | Measured policy decision |
 | Critical-memory, local privacy | local/default | `Qwen 2.5 Coder 3B` example | Measured policy decision |
 | Warm request latency | — | 91.05–5,539.77 ms, median 115.17 ms | Measured, `n=5` |
+
+The exact offline fixture is defined in
+[`scripts/evaluate-adaptive.py`](../scripts/evaluate-adaptive.py): it contains
+one system instruction, a deliberately repeated stale repository scan, two
+identical tool outputs, a preserved decision, a current code-change request,
+and two identical tool schemas. The live request is
+`Reply with exactly: OK`, limited to one output token per sample.
 
 The route names in this table are current configuration examples, not fixed
 model requirements. Bring-your-own Ollama or Hugging Face models can replace

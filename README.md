@@ -45,11 +45,14 @@ gateway:
 This is **not** a fixed list of recommended models. The catalog below contains
 replaceable examples and defaults; users can bring any compatible Ollama model
 or import a supported Hugging Face model into ignored local runtime storage.
-The planned CLI shape is:
+The proposed product/CLI name is **RouteForge**: a provisional name for
+forging a hardware-aware route across local and cloud models behind one client
+contract. It is documentation-only in this release; the GitHub repository and
+package are not being renamed. The planned CLI shape is:
 
 ```text
-<package> model add <ollama-or-hugging-face-model>
-<package> route set <model-name>
+routeforge model add <ollama-or-hugging-face-model>
+routeforge route set <model-name>
 ```
 
 `model add` is intended to discover/download/import/register and validate a
@@ -72,6 +75,23 @@ one deliberately repetitive coding-agent stress fixture measured:
 | Duplicate tool messages | 1 retained | 0 duplicate | **1 removed** |
 | Duplicate tool schemas | 2 entries | 1 entry | **50% fewer schema chars** |
 | Warm authenticated request, `n=5` | — | median **115.17 ms** | measured warm path only |
+
+Measured routing outcomes from the same fixture and policy probes:
+
+| Scenario | Decision |
+|---|---|
+| Normal memory, representative coding request | `auto` |
+| Critical memory, cloud explicitly allowed | configured cloud alias: `Amazon Ergo` |
+| Critical memory, `adaptive_privacy=local` | configured local fallback: `Qwen 2.5 Coder 3B` |
+
+```mermaid
+flowchart LR
+    B["Baseline: 38,601 chars<br/>9,738 estimated tokens"] --> G1["LiteLLM gateway"]
+    A["RouteForge adaptive layer<br/>dedupe + compact + route"] --> C["Adaptive: 581 chars<br/>189 estimated tokens"]
+    C --> G2["LiteLLM gateway"]
+    G1 --> O["Provider request"]
+    G2 --> O
+```
 
 The context/token figures are **measured for this synthetic stress fixture**;
 tokens use `ceil(characters / 4)`, not a provider tokenizer. At a clearly
