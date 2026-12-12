@@ -118,3 +118,40 @@ No model is permanently pinned by this feature. The existing bounded
 - Client-native context and tool serialization remain authoritative.
 - The hook is a policy convenience, not a benchmark, telemetry system, or
   replacement for LiteLLM observability.
+
+## Evaluation
+
+Run the tracked evaluator to compare the same representative agent context
+before and after adaptive processing:
+
+```bash
+python3 scripts/evaluate-adaptive.py --config .runtime/config.yaml
+```
+
+The default run is offline and has no credential or network requirement. It
+reports character counts, estimated tokens, duplicate tool entries removed,
+compaction, route decisions under normal/critical memory, and prewarm plans.
+For a parameterized cost scenario, add a rate explicitly:
+
+```bash
+python3 scripts/evaluate-adaptive.py \
+  --config .runtime/config.yaml \
+  --input-rate-per-million 2
+```
+
+This calculates `estimated_input_tokens_saved / 1,000,000 × rate`; it does not
+read LiteLLM spend data or claim actual dollars saved. To measure a safe live
+warm path without unloading a managed model:
+
+```bash
+python3 scripts/evaluate-adaptive.py \
+  --config .runtime/config.yaml \
+  --runtime-dir .runtime \
+  --live-warm-samples 5
+```
+
+Live mode reads the master key from the existing environment or ignored
+runtime `.env`, never prints it, and labels the result as warm-only. It does
+not claim a cold-versus-warm delta unless a separate controlled experiment is
+performed. Full methodology and the latest recorded sample are in
+[evaluation.md](evaluation.md).

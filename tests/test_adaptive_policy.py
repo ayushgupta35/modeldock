@@ -94,6 +94,12 @@ model_list:
         cache.prepare("agent", [{"role": "system", "content": "private"}], [], "v1")
         self.assertNotIn("private", json.dumps(cache._entries))
 
+    def test_prefix_cache_deduplicates_tool_schemas(self):
+        cache = PrefixCache(mode="memory")
+        tool = {"type": "function", "function": {"name": "read_file"}}
+        _, tools, _, _ = cache.prepare("agent", [], [tool, tool], "v1")
+        self.assertEqual(tools, [tool])
+
     def test_context_optimizer_deduplicates_tools_and_preserves_decisions(self):
         optimizer = ContextOptimizer(budget_tokens=1024)
         messages = [

@@ -85,6 +85,19 @@ def _strip_volatile(value: Any) -> Any:
     return value
 
 
+def _deduplicate_mappings(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        normalized = _strip_volatile(item)
+        key = _canonical(normalized)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(normalized)
+    return result
+
+
 def _message_text(message: Mapping[str, Any]) -> str:
     content = message.get("content", "")
     if isinstance(content, str):
@@ -220,7 +233,7 @@ class PrefixCache:
             self._namespaces[namespace] = policy_version
 
         normalized_system = [_strip_volatile(item) for item in system_messages]
-        normalized_tools = [_strip_volatile(item) for item in tools]
+        normalized_tools = _deduplicate_mappings(tools)
         key_material = {"system": normalized_system, "tools": normalized_tools}
         prefix_hash = hashlib.sha256(_canonical(key_material).encode("utf-8")).hexdigest()
         key = f"{namespace}:{prefix_hash}"
@@ -285,7 +298,7 @@ class ContextOptimizer:
             return True
         if role == "tool":
             return True
-        if index >= total - 4:
+        if index >= max(0, total - 3):
             return True
         if message.get("tool_calls") or message.get("function_call"):
             return True

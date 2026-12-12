@@ -15,6 +15,7 @@ required=(
   config/config.example.yaml
   docs/architecture.md
   docs/adaptive.md
+  docs/evaluation.md
   docs/local-models.md
   docs/lite-cli.md
   docs/openrouter.md
@@ -34,12 +35,15 @@ required=(
   scripts/uninstall.sh
   scripts/prewarm-model.sh
   scripts/enable-adaptive.sh
+  scripts/evaluate-adaptive.py
   scripts/client-wrapper.sh
   scripts/install-wrappers.sh
   scripts/uninstall-wrappers.sh
   scripts/set-active-model.sh
   scripts/configure-openrouter.sh
   scripts/check-secrets.sh
+  tests/test_adaptive_policy.py
+  tests/test_evaluate_adaptive.py
 )
 
 for relative in "${required[@]}"; do
@@ -79,6 +83,7 @@ grep -q 'localhost:4000/v1' "$ROOT/docs/hermes.md"
 grep -q 'Tracked files contain templates and scripts only' "$ROOT/docs/architecture.md"
 grep -q 'docs/prewarm.md' "$ROOT/README.md"
 grep -q 'docs/adaptive.md' "$ROOT/README.md"
+grep -q 'docs/evaluation.md' "$ROOT/README.md"
 grep -q 'docs/openrouter.md' "$ROOT/README.md"
 grep -q 'docs/lite-cli.md' "$ROOT/README.md"
 grep -q 'docs/discoverability.md' "$ROOT/README.md"
@@ -131,6 +136,8 @@ grep -q 'adaptive_policy.proxy_handler_instance' "$ROOT/config/config.example.ya
 grep -q 'LITELLM_ADAPTIVE_ENABLED' "$ROOT/.env.example"
 grep -q 'async_pre_call_hook' "$ROOT/scripts/adaptive_policy.py"
 grep -q 'LITELLM_ADAPTIVE_UNLOAD_ON_PRESSURE' "$ROOT/docs/adaptive.md"
+grep -q 'input-rate-per-million' "$ROOT/scripts/evaluate-adaptive.py"
+grep -q 'cold_request_latency_ms' "$ROOT/scripts/evaluate-adaptive.py"
 if grep -R -n -E 'auto-(3b|7b|14b)|local-qwen-coder' \
   "$ROOT/README.md" "$ROOT/config" "$ROOT/docs" "$ROOT/scripts" \
   --exclude='validate.sh' >/dev/null 2>&1; then

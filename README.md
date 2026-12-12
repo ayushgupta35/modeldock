@@ -26,6 +26,78 @@ records. The default client-facing model is `auto`.
 > templates, documentation, and validation. Credentials, generated runtime
 > state, logs, databases, virtual environments, and model files are ignored.
 
+## What this adds beyond Ollama + LiteLLM
+
+A conventional Ollama + LiteLLM setup is already a strong model server and
+gateway. LiteLLM remains the source of truth for API compatibility, provider
+retries, authentication, token accounting, spend records, and cost
+calculation. This project adds the decision and performance layer around that
+gateway:
+
+| Concern | Conventional setup | This project adds |
+|---|---|---|
+| Route choice | Static model/config choice or LiteLLM's configured router | Hardware pressure, Ollama residency, request complexity, and explicit privacy gating |
+| Agent context | Client-specific history and tool serialization | Bounded prefix normalization, duplicate tool-output/schema removal, and stale-context compaction |
+| Model loading | On-demand provider load | CLI-triggered prewarm, recent-route prediction, and memory-pressure skip/unload policy |
+| Bring-your-own models | Manual Ollama/LiteLLM edits | Installable CLI direction for `model add` and `route set` evaluation-driven workflows |
+| Observability | LiteLLM dashboards, usage, tokens, and costs | No duplicate observability; only explainable route metadata when enabled |
+
+This is **not** a fixed list of recommended models. The catalog below contains
+replaceable examples and defaults; users can bring any compatible Ollama model
+or import a supported Hugging Face model into ignored local runtime storage.
+The planned CLI shape is:
+
+```text
+<package> model add <ollama-or-hugging-face-model>
+<package> route set <model-name>
+```
+
+`model add` is intended to discover/download/import/register and validate a
+model in one flow. `route set` is intended to run quick compatibility,
+quality, latency, and memory checks before promoting a model into policy-aware
+`auto` routing. Those command flows are product direction, not a claim that
+the current release implements every step.
+
+### Reproducible sample evaluation
+
+The tracked evaluator compares a conventional pass-through fixture with the
+adaptive context layer and exercises normal, memory-pressure, and local-
+privacy route decisions. On an Apple Silicon Mac with 16 GiB unified memory,
+one deliberately repetitive coding-agent stress fixture measured:
+
+| Metric | Baseline | Adaptive | Result |
+|---|---:|---:|---:|
+| Input characters | 38,601 | 581 | **98.49% fewer** |
+| Estimated input tokens | 9,738 | 189 | **9,549 fewer** |
+| Duplicate tool messages | 1 retained | 0 duplicate | **1 removed** |
+| Duplicate tool schemas | 2 entries | 1 entry | **50% fewer schema chars** |
+| Warm authenticated request, `n=5` | — | median **115.17 ms** | measured warm path only |
+
+The context/token figures are **measured for this synthetic stress fixture**;
+tokens use `ceil(characters / 4)`, not a provider tokenizer. At a clearly
+labeled scenario rate of **$2 per million input tokens**, the 9,549 estimated
+tokens correspond to **$0.019098 projected input-cost avoidance for that one
+fixture**:
+
+```text
+9,549 / 1,000,000 × $2 = $0.019098
+```
+
+That is not LiteLLM billing data and not a universal savings claim. The live
+latency sample was warm-only: cold model loading was intentionally not forced
+or measured because the evaluator does not unload managed models. Reproduce
+or replace the fixture with:
+
+```bash
+python3 scripts/evaluate-adaptive.py --config .runtime/config.yaml \
+  --input-rate-per-million 2
+python3 scripts/evaluate-adaptive.py --config .runtime/config.yaml \
+  --live-warm-samples 5
+```
+
+See [docs/evaluation.md](docs/evaluation.md) for the exact methodology,
+limitations, and latest run metadata.
+
 ## Why this project
 
 | Capability | What it provides |
@@ -44,10 +116,11 @@ records. The default client-facing model is `auto`.
 ```mermaid
 flowchart LR
     C[OpenCode / Claude Code / Hermes / Cline / Lite CLI] -->|local API| L[LiteLLM]
+    P[Adaptive policy layer] -->|route + context + prewarm decision| L
     L -->|ollama_chat| O[Ollama]
     O --> M[Local models]
     L -. optional fallback .-> R[OpenRouter]
-    L -->|usage records| P[(PostgreSQL)]
+    L -->|usage records| DB[(PostgreSQL)]
     D[launchd] --> L
     D --> O
     W[CLI wrappers] -. service checks + prewarm .-> L
@@ -58,7 +131,7 @@ OpenRouter onboarding script enables LiteLLM's heuristic complexity router:
 simple and medium requests stay local, while complex or reasoning requests
 can use the configured local/cloud pool. Cloud credentials remain server-side.
 See [docs/architecture.md](docs/architecture.md) and
-[docs/openrouter.md](docs/openrouter.md). The optional policy layer is
+[docs/openrouter.md](docs/openrouter.md). The adaptive policy layer is
 described in [docs/adaptive.md](docs/adaptive.md); LiteLLM remains the only
 source of token, cost, and usage observability.
 
@@ -80,7 +153,7 @@ live runtime may expose only the models that have been installed or enabled.
 Clients use these friendly IDs and never need raw Ollama tags or an
 OpenRouter credential. See [docs/local-models.md](docs/local-models.md) for
 generic local imports and [docs/openrouter.md](docs/openrouter.md) for cloud
-setup.
+setup. These names are replaceable examples, not a closed model catalog.
 
 ## Supported clients
 
@@ -117,6 +190,10 @@ The installer creates an ignored `.runtime/` directory, renders LiteLLM
 configuration, starts or reuses PostgreSQL and launchd agents, and can install
 the `opencode`, `claude`, and `hermes` prewarm wrappers. It does not commit
 credentials or download arbitrary model weights.
+
+The adaptive policy/evaluation layer is enabled by default after installation
+but can be disabled with `LITELLM_ADAPTIVE_ENABLED=0`. It never replaces
+LiteLLM's usage or cost observability.
 
 Choose a different local Ollama deployment during installation:
 
@@ -193,6 +270,15 @@ model residency, and send one minimal warm-up request only when needed before
 starting the real client. The default bounded keep-alive is four hours; set
 `LITELLM_PREWARM_KEEP_ALIVE` or `LITELLM_PREWARM_SKIP=1` when appropriate.
 See [docs/prewarm.md](docs/prewarm.md).
+
+## Bring your own models
+
+Use the generic local import guidance in
+[docs/local-models.md](docs/local-models.md) for any compatible Ollama or
+Hugging Face model. The example `Qwen 2.5 Coder 3B` deployment is not a
+product limitation: the decision layer reads the active runtime catalog, so
+model names, sizes, and provider choices can change without changing the
+client-facing `auto` contract.
 
 LiteLLM records usage in PostgreSQL. Exact spend-log rows are retained for 90
 days and cleaned daily; aggregate usage is retained separately. The default

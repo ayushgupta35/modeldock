@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Reproducibly compare the offline baseline and adaptive policy layer.
+
+The default run never contacts LiteLLM, Ollama, OpenRouter, or PostgreSQL.
+Use --live-warm-samples to measure the local authenticated warm path; the key
+is read from the environment or an ignored runtime .env and is never printed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from adaptive_policy import (  # noqa: E402
+    AdaptivePolicy,
+    ContextOptimizer,
+    HardwareSnapshot,
+    PrefixCache,
+    ResidencySnapshot,
+    _deduplicate_mappings,
+    _messages_text,
+)
+
+
+def _estimate_tokens(chars: int) -> int:
+    """Conservative English/code estimate; provider tokenizers remain authoritative."""
+
+    return math.ceil(chars / 4)
+
+
+def _commit() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(SCRIPT_DIR.parent), "rev-parse", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def _runtime_key(runtime_dir: Path) -> str:
+    if os.environ.get("LITELLM_MASTER_KEY"):
+        return os.environ["LITELLM_MASTER_KEY"]
+    env_file = runtime_dir / ".env"
+    try:
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith("LITELLM_MASTER_KEY="):
+                return line.partition("=")[2]
+    except OSError:
+        pass
+    return ""
+
+
+def _fixture() -> dict[str, Any]:
+    repeated_tool_output = (
+        "Files inspected: src/router.py, src/cache.py, tests/test_router.py\n"
+        "No credentials or model files are present in the worktree."
+    )
+    stale_context = (
+        "Historical repository scan output: "
+        + ("unchanged generated metadata and old tool output. " * 760)
+    )
+    return {
+        "model": "auto",
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You are a coding agent. Preserve decisions, never expose secrets, "
+                    "and return a concise implementation summary."
+                ),
+            },
+            {"role": "user", "content": stale_context},
+            {"role": "tool", "tool_call_id": "scan-1", "content": repeated_tool_output},
+            {"role": "tool", "tool_call_id": "scan-1", "content": repeated_tool_output},
+            {
+                "role": "assistant",
+                "content": "Decision: keep the client-facing auto contract and preserve the API boundary.",
+            },
+            {
+                "role": "user",
+                "content": (
+                    "Implement the routing change in scripts/adaptive_policy.py and add "
+                    "tests/test_adaptive_policy.py. Do not change credentials."
+                ),
+            },
+        ],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read a repository file",
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read a repository file",
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+                },
+            },
+        ],
+    }
+
+
+def _metric(before: int, after: int) -> dict[str, Any]:
+    reduction = max(0, before - after)
+    return {
+        "before": before,
+        "after": after,
+        "reduction": reduction,
+        "reduction_percent": round((reduction / before) * 100, 2) if before else 0.0,
+    }
+
+
+def _live_warm_samples(runtime_dir: Path, model: str, samples: int) -> dict[str, Any]:
+    key = _runtime_key(runtime_dir)
+    if not key:
+        return {"status": "unavailable", "reason": "LITELLM_MASTER_KEY is not available"}
+
+    payload = json.dumps(
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
+            "max_tokens": 1,
+            "temperature": 0,
+            "stream": False,
+        }
+    ).encode("utf-8")
+    request_times: list[float] = []
+    errors: list[str] = []
+    url = os.environ.get("LITELLM_BASE_URL", "http://127.0.0.1:4000").rstrip("/")
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    for _ in range(max(1, samples)):
+        request = urllib.request.Request(
+            url + "/v1/chat/completions",
+            data=payload,
+            headers=headers,
+            method="POST",
+        )
+        started = time.perf_counter()
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response:
+                body = json.load(response)
+            if not body.get("choices"):
+                raise ValueError("response contained no choices")
+            request_times.append((time.perf_counter() - started) * 1000)
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            errors.append(type(exc).__name__)
+
+    if not request_times:
+        return {"status": "failed", "errors": errors}
+    return {
+        "status": "measured",
+        "sample_count": len(request_times),
+        "latency_ms": {
+            "min": round(min(request_times), 2),
+            "median": round(sorted(request_times)[len(request_times) // 2], 2),
+            "max": round(max(request_times), 2),
+        },
+        "errors": errors,
+        "label": "warm authenticated LiteLLM request; not a cold-load benchmark",
+    }
+
+
+def evaluate(args: argparse.Namespace) -> dict[str, Any]:
+    fixture = _fixture()
+    baseline_messages = fixture["messages"]
+    baseline_tools = fixture["tools"]
+    baseline_chars = len(_messages_text(baseline_messages))
+    baseline_tool_chars = sum(len(json.dumps(tool, sort_keys=True)) for tool in baseline_tools)
+    optimizer = ContextOptimizer(budget_tokens=args.context_tokens)
+    optimized_messages, compacted = optimizer.compact(baseline_messages)
+    optimized_chars = len(_messages_text(optimized_messages))
+    optimized_tools = _deduplicate_mappings(baseline_tools)
+    optimized_tool_chars = sum(len(json.dumps(tool, sort_keys=True)) for tool in optimized_tools)
+    duplicate_messages_removed = len(baseline_messages) - len(optimizer.deduplicate(baseline_messages))
+    duplicate_tools_removed = len(baseline_tools) - len(optimized_tools)
+
+    normal_hardware = HardwareSnapshot(16 * 1024**3, 4 * 1024**3, "normal", "evaluation fixture")
+    critical_hardware = HardwareSnapshot(16 * 1024**3, 1 * 1024**3, "critical", "evaluation fixture")
+    residency = ResidencySnapshot((), "evaluation fixture")
+    policy = AdaptivePolicy(
+        config_path=args.config,
+        state_path=None,
+        hardware_probe=lambda: normal_hardware,
+        residency_probe=lambda: residency,
+        cache=PrefixCache(mode="memory"),
+    )
+    normal_decision = policy.decide(fixture, hardware=normal_hardware, residency=residency)
+    with _temporary_env(
+        {
+            "LITELLM_ADAPTIVE_ALLOW_CLOUD": "1",
+            "LITELLM_ADAPTIVE_DEFAULT_PRIVACY": "standard",
+        }
+    ):
+        pressure_decision = policy.decide(fixture, hardware=critical_hardware, residency=residency)
+    with _temporary_env({"LITELLM_ADAPTIVE_ALLOW_CLOUD": "0"}):
+        local_decision = policy.decide(
+            {**fixture, "adaptive_privacy": "local"},
+            hardware=critical_hardware,
+            residency=residency,
+        )
+
+    prewarm_plan = policy.prewarm_plan(
+        os.environ.get("OLLAMA_MODEL", "configured-local-model"),
+        hardware=normal_hardware,
+        residency=residency,
+    )
+    before_tokens = _estimate_tokens(baseline_chars + baseline_tool_chars)
+    after_tokens = _estimate_tokens(optimized_chars + optimized_tool_chars)
+    token_savings = before_tokens - after_tokens
+    result: dict[str, Any] = {
+        "status": "measured",
+        "run_at_utc": datetime.now(timezone.utc).isoformat(),
+        "commit": _commit(),
+        "hardware": {
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            "python": platform.python_version(),
+            "fixture_total_memory_gib": 16,
+        },
+        "methodology": {
+            "sample_count": 1,
+            "fixture": "representative coding-agent context with duplicated tool output, repeated tool schemas, stale scan output, and a preserved decision",
+            "token_estimate": "ceil(characters / 4); estimate only, not a provider tokenizer result",
+            "baseline": "same fixture with no adaptive deduplication or compaction",
+            "adaptive": "ContextOptimizer plus policy decisions; no provider call in the default run",
+            "latency": "not measured offline; optional live mode measures warm authenticated requests only",
+        },
+        "context": {
+            "input_characters": _metric(baseline_chars, optimized_chars),
+            "estimated_input_tokens": _metric(before_tokens, after_tokens),
+            "tool_schema_characters": _metric(baseline_tool_chars, optimized_tool_chars),
+            "duplicate_messages_removed": duplicate_messages_removed,
+            "duplicate_tool_entries_removed": duplicate_tools_removed,
+            "compacted": compacted,
+        },
+        "routing": {
+            "normal_memory": normal_decision.as_dict(),
+            "critical_memory_cloud_opt_in": pressure_decision.as_dict(),
+            "critical_memory_local_privacy": local_decision.as_dict(),
+        },
+        "prewarm": {
+            "plan": prewarm_plan,
+            "cold_request_latency_ms": None,
+            "cold_latency_note": "not measured; the harness does not unload managed models",
+        },
+        "savings": {
+            "estimated_input_tokens_saved": token_savings,
+            "projected_cost_formula": "estimated_input_tokens_saved / 1_000_000 * input_rate_usd_per_million",
+            "projected_cost_usd": (
+                round(token_savings / 1_000_000 * args.input_rate_per_million, 6)
+                if args.input_rate_per_million is not None
+                else None
+            ),
+            "input_rate_usd_per_million": args.input_rate_per_million,
+            "rate_label": (
+                "user-supplied scenario rate; not LiteLLM billing data"
+                if args.input_rate_per_million is not None
+                else "not supplied"
+            ),
+        },
+    }
+    if args.live_warm_samples:
+        result["live"] = _live_warm_samples(
+            Path(args.runtime_dir),
+            args.live_model,
+            args.live_warm_samples,
+        )
+    return result
+
+
+class _temporary_env:
+    def __init__(self, values: dict[str, str]):
+        self.values = values
+        self.previous: dict[str, str | None] = {}
+
+    def __enter__(self):
+        for key, value in self.values.items():
+            self.previous[key] = os.environ.get(key)
+            os.environ[key] = value
+
+    def __exit__(self, *_: object) -> None:
+        for key, previous in self.previous.items():
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    root = SCRIPT_DIR.parent
+    parser.add_argument("--config", default=str(root / ".runtime" / "config.yaml"))
+    parser.add_argument("--runtime-dir", default=str(root / ".runtime"))
+    parser.add_argument("--context-tokens", type=int, default=8192)
+    parser.add_argument(
+        "--input-rate-per-million",
+        type=float,
+        default=None,
+        help="optional scenario rate in USD per million input tokens; never read from LiteLLM",
+    )
+    parser.add_argument("--live-warm-samples", type=int, default=0)
+    parser.add_argument("--live-model", default="auto")
+    parser.add_argument("--output", help="optional JSON output path; stdout is always emitted")
+    args = parser.parse_args()
+    result = evaluate(args)
+    rendered = json.dumps(result, indent=2, sort_keys=True)
+    print(rendered)
+    if args.output:
+        Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
