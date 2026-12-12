@@ -17,6 +17,7 @@ required=(
   docs/architecture.md
   docs/adaptive.md
   docs/cli.md
+  docs/installation.md
   docs/evaluation.md
   docs/local-models.md
   docs/testing.md
@@ -53,6 +54,7 @@ required=(
   src/modeldock/cli.py
   src/modeldock/errors.py
   src/modeldock/http.py
+  src/modeldock/onboarding.py
   src/modeldock/registry.py
   src/modeldock/runtime.py
   src/modeldock/sources.py
@@ -104,6 +106,7 @@ grep -q 'docs/prewarm.md' "$ROOT/README.md"
 grep -q 'docs/adaptive.md' "$ROOT/README.md"
 grep -q 'docs/evaluation.md' "$ROOT/README.md"
 grep -q 'docs/cli.md' "$ROOT/README.md"
+grep -q 'docs/installation.md' "$ROOT/README.md"
 grep -q 'docs/testing.md' "$ROOT/README.md"
 grep -q 'docs/openrouter.md' "$ROOT/README.md"
 grep -q 'docs/lite-cli.md' "$ROOT/README.md"
@@ -162,6 +165,8 @@ grep -q 'input-rate-per-million' "$ROOT/scripts/evaluate-adaptive.py"
 grep -q 'cold_request_latency_ms' "$ROOT/scripts/evaluate-adaptive.py"
 grep -q 'modeldock' "$ROOT/pyproject.toml"
 grep -q 'model add' "$ROOT/README.md"
+grep -q 'modeldock setup' "$ROOT/README.md"
+grep -q 'modeldock config opencode' "$ROOT/README.md"
 if grep -R -n -E 'auto-(3b|7b|14b)|local-qwen-coder' \
   "$ROOT/README.md" "$ROOT/config" "$ROOT/docs" "$ROOT/scripts" \
   --exclude='validate.sh' >/dev/null 2>&1; then

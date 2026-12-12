@@ -40,6 +40,21 @@ prewarm wrappers), run `./scripts/install.sh` first, then use
 `.runtime/.venv/bin/modeldock` or activate that environment. Runtime state,
 credentials, logs, databases, and model files remain ignored.
 
+## First-run onboarding
+
+```bash
+modeldock setup --dry-run
+modeldock setup --yes
+modeldock config opencode --dry-run
+modeldock config opencode
+```
+
+`setup` plans, confirms, or applies the existing full-stack installer
+idempotently; `config opencode` only merges the OpenCode LiteLLM provider and
+preserves unrelated settings. See [docs/installation.md](docs/installation.md)
+for prerequisites, backup behavior, automation, and the future Homebrew
+distribution roadmap. There is no ModelDock Homebrew tap yet.
+
 ## Core commands
 
 ```bash
@@ -130,6 +145,7 @@ before exposing services beyond loopback.
 ## Documentation and testing
 
 - [CLI reference](docs/cli.md)
+- [Installation and onboarding](docs/installation.md)
 - [Model sources](docs/local-models.md)
 - [Routing and evaluation](docs/evaluation.md)
 - [Adaptive policy](docs/adaptive.md)

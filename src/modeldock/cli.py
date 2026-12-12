@@ -24,6 +24,7 @@ from .http import (
     ollama_show,
     ollama_tags,
 )
+from .onboarding import configure_opencode, run_setup
 from .registry import LiteLLMConfig, ModelRegistry, RouteStore
 from .runtime import RuntimePaths, resolve_runtime_dir
 from .sources import ModelSource, download_hf, hf_resolve_url
@@ -323,6 +324,30 @@ def _cmd_cache_clear(paths: RuntimePaths, as_json: bool) -> int:
     return 0
 
 
+def _cmd_setup(
+    args: argparse.Namespace,
+    paths: RuntimePaths,
+    endpoints: ServiceEndpoints,
+    as_json: bool,
+) -> int:
+    _, result = run_setup(
+        paths,
+        endpoints,
+        client=args.client,
+        dry_run=args.dry_run,
+        yes=args.yes,
+        as_json=as_json,
+    )
+    _print(result, as_json)
+    return 0
+
+
+def _cmd_config_opencode(args: argparse.Namespace, as_json: bool) -> int:
+    result = configure_opencode(Path(args.path).expanduser() if args.path else None, dry_run=args.dry_run)
+    _print(result, as_json)
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="modeldock", description="Install, test, route, and prewarm local or optional cloud models.")
     parser.add_argument("--runtime-dir", help="runtime state directory (default: existing .runtime or ~/.modeldock)")
@@ -330,6 +355,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--litellm-url", help="LiteLLM base URL")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     sub = parser.add_subparsers(dest="command", required=True)
+    setup = sub.add_parser("setup", help="plan or run the full local stack onboarding")
+    setup.add_argument("--dry-run", action="store_true", help="show checks and planned changes without modifying anything")
+    setup.add_argument("--yes", action="store_true", help="run noninteractively and approve setup changes")
+    setup.add_argument("--client", choices=["opencode"], help="configure a supported client after stack setup")
     sub.add_parser("doctor", help="check runtime, services, and credential presence")
     sub.add_parser("status", help="show service and ModelDock state")
     model = sub.add_parser("model", help="manage model sources and registrations")
@@ -372,6 +401,18 @@ def _parser() -> argparse.ArgumentParser:
     cache = sub.add_parser("cache", help="manage safe local cache metadata")
     cache_sub = cache.add_subparsers(dest="cache_command", required=True)
     cache_sub.add_parser("clear", help="clear ModelDock cache files only")
+    client = sub.add_parser("client", help="configure supported client integrations")
+    client_sub = client.add_subparsers(dest="client_command", required=True)
+    configure = client_sub.add_parser("configure", help="write a client configuration safely")
+    configure_sub = configure.add_subparsers(dest="client_name", required=True)
+    opencode = configure_sub.add_parser("opencode", help="configure OpenCode for the local LiteLLM gateway")
+    opencode.add_argument("--path", help="OpenCode JSON path (default: ~/.config/opencode/opencode.json)")
+    opencode.add_argument("--dry-run", action="store_true", help="show changes without writing the file")
+    config = sub.add_parser("config", help="friendly aliases for client configuration")
+    config_sub = config.add_subparsers(dest="config_name", required=True)
+    opencode_alias = config_sub.add_parser("opencode", help="configure OpenCode for the local LiteLLM gateway")
+    opencode_alias.add_argument("--path", help="OpenCode JSON path (default: ~/.config/opencode/opencode.json)")
+    opencode_alias.add_argument("--dry-run", action="store_true", help="show changes without writing the file")
     return parser
 
 
@@ -386,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
     registry = ModelRegistry(paths)
     routes = RouteStore(paths)
     try:
+        if args.command == "setup":
+            return _cmd_setup(args, paths, endpoints, args.json)
         if args.command == "doctor":
             return _cmd_doctor(paths, endpoints, args.json)
         if args.command == "status":
@@ -404,6 +447,11 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_eval(args, paths, endpoints, registry, args.json)
         if args.command == "prewarm":
             return _cmd_prewarm(args, paths, endpoints, registry, routes, args.json)
+        if args.command == "client":
+            if args.client_command == "configure" and args.client_name == "opencode":
+                return _cmd_config_opencode(args, args.json)
+        if args.command == "config" and args.config_name == "opencode":
+            return _cmd_config_opencode(args, args.json)
         return _cmd_cache_clear(paths, args.json)
     except ModelDockError as exc:
         print(f"modeldock: {exc}", file=sys.stderr)

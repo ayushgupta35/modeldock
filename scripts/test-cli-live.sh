@@ -16,6 +16,7 @@ run_help() {
 
 echo "modeldock live matrix (managed services are not modified)"
 run_help
+run_help setup
 run_help doctor
 run_help status
 run_help model
@@ -32,7 +33,13 @@ run_help eval
 run_help prewarm
 run_help cache
 run_help cache clear
+run_help config
+run_help config opencode
+run_help client
+run_help client configure
+run_help client configure opencode
 
+"$MODELDOCK_BIN" --json setup --dry-run >/tmp/modeldock-setup.json
 "$MODELDOCK_BIN" --json doctor >/tmp/modeldock-doctor.json
 "$MODELDOCK_BIN" --json status >/tmp/modeldock-status.json
 "$MODELDOCK_BIN" --json model list >/tmp/modeldock-models.json
@@ -53,11 +60,12 @@ if "$MODELDOCK_BIN" --json model add hf:example/example >/dev/null 2>&1; then
 fi
 
 fixture_runtime="$(mktemp -d "${TMPDIR:-/tmp}/modeldock-live.XXXXXX")"
-trap 'rm -rf "$fixture_runtime" /tmp/modeldock-doctor.json /tmp/modeldock-status.json /tmp/modeldock-models.json /tmp/modeldock-routes.json /tmp/modeldock-add.json /tmp/modeldock-cache.json /tmp/modeldock-test.json /tmp/modeldock-eval.json /tmp/modeldock-prewarm.json' EXIT
+trap 'rm -rf "$fixture_runtime" /tmp/modeldock-setup.json /tmp/modeldock-doctor.json /tmp/modeldock-status.json /tmp/modeldock-models.json /tmp/modeldock-routes.json /tmp/modeldock-add.json /tmp/modeldock-cache.json /tmp/modeldock-test.json /tmp/modeldock-eval.json /tmp/modeldock-prewarm.json' EXIT
 mkdir -p "$fixture_runtime/modeldock"
 cat > "$fixture_runtime/modeldock/models.json" <<'EOF'
 {"version": 1, "models": [{"name": "fixture", "source": "ollama:fixture", "kind": "local"}]}
 EOF
+env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --json config opencode --path "$fixture_runtime/opencode.json" --dry-run >/dev/null
 env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --runtime-dir "$fixture_runtime" --ollama-url http://127.0.0.1:9 --litellm-url http://127.0.0.1:9 --json route add fixture --skip-test >/dev/null
 env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --runtime-dir "$fixture_runtime" --ollama-url http://127.0.0.1:9 --litellm-url http://127.0.0.1:9 --json route add fixture --skip-test >/dev/null
 env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --runtime-dir "$fixture_runtime" --ollama-url http://127.0.0.1:9 --litellm-url http://127.0.0.1:9 --json route use fixture >/dev/null

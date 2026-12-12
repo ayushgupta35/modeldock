@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -107,6 +108,63 @@ class ModelDockUnitTests(unittest.TestCase):
         ):
             result = main(["--runtime-dir", str(self.paths.root), "--json", "eval", "example"])
         self.assertEqual(result, 0)
+
+    def test_setup_dry_run_does_not_invoke_installer_or_write_runtime(self):
+        with patch("modeldock.onboarding._brew_formula", return_value=None), patch(
+            "modeldock.onboarding.subprocess.run"
+        ) as run:
+            result = main(
+                [
+                    "--runtime-dir",
+                    str(self.paths.root),
+                    "--json",
+                    "setup",
+                    "--dry-run",
+                ]
+            )
+        self.assertEqual(result, 0)
+        run.assert_not_called()
+        self.assertFalse(self.paths.registry.exists())
+
+    def test_opencode_config_preserves_unrelated_values_and_is_idempotent(self):
+        config_path = self.paths.root / "opencode.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "theme": "custom",
+                    "provider": {"other": {"api": "https://example.invalid"}},
+                    "enabled_providers": ["other"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        args = ["--json", "config", "opencode", "--path", str(config_path)]
+        self.assertEqual(main(args), 0)
+        first = json.loads(config_path.read_text(encoding="utf-8"))
+        self.assertEqual(first["theme"], "custom")
+        self.assertEqual(first["provider"]["other"]["api"], "https://example.invalid")
+        self.assertEqual(first["provider"]["litellm"]["api"], "http://localhost:4000/v1")
+        self.assertEqual(first["model"], "litellm/auto")
+        self.assertIn("litellm", first["enabled_providers"])
+        self.assertEqual(main(args), 0)
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), first)
+
+    def test_opencode_config_dry_run_does_not_write(self):
+        config_path = self.paths.root / "opencode.json"
+        self.assertEqual(
+            main(
+                [
+                    "--json",
+                    "config",
+                    "opencode",
+                    "--path",
+                    str(config_path),
+                    "--dry-run",
+                ]
+            ),
+            0,
+        )
+        self.assertFalse(config_path.exists())
 
 
 if __name__ == "__main__":

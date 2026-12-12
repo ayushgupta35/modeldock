@@ -18,6 +18,21 @@ modeldock status
 configured. It never prints the key. `status` reports registered models, route
 state, and service readiness.
 
+## Onboarding
+
+```text
+modeldock setup --dry-run
+modeldock setup [--yes] [--client opencode]
+modeldock config opencode [--dry-run] [--path <file>]
+modeldock client configure opencode [--dry-run] [--path <file>]
+```
+
+`setup --dry-run` is read-only. Without `--yes`, a real setup asks for
+confirmation when attached to a terminal and refuses noninteractive changes.
+The command reuses existing runtime state and delegates service installation
+to the repository's existing installer. `config opencode` is client-only and
+does not start services.
+
 ## Models
 
 ```text
