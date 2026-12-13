@@ -1,64 +1,102 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 380" role="img" aria-labelledby="title desc">
-  <title id="title">ModelDock: route, compact, and warm local-first LLMs</title>
-  <desc id="desc">A colorful diagram showing developer clients flowing through ModelDock policy into LiteLLM, Ollama, and optional cloud providers.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 620" role="img" aria-labelledby="title desc">
+  <title id="title">ModelDock: the local-first performance layer for developer AI clients</title>
+  <desc id="desc">A spacious colorful hero showing developer tools flowing through ModelDock's route, compact, prewarm, and privacy policy into LiteLLM and local or optional cloud models.</desc>
   <defs>
-    <linearGradient id="background" x1="0" x2="1" y1="0" y2="1">
-      <stop offset="0" stop-color="#10162f"/>
-      <stop offset=".52" stop-color="#241b52"/>
-      <stop offset="1" stop-color="#531d49"/>
+    <linearGradient id="hero-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1026"/>
+      <stop offset=".55" stop-color="#172552"/>
+      <stop offset="1" stop-color="#39205a"/>
     </linearGradient>
-    <linearGradient id="accent" x1="0" x2="1">
-      <stop offset="0" stop-color="#45e3b2"/>
-      <stop offset=".52" stop-color="#62a8ff"/>
-      <stop offset="1" stop-color="#ff6b9d"/>
+    <linearGradient id="hero-glow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#49e6b5"/>
+      <stop offset=".5" stop-color="#62a8ff"/>
+      <stop offset="1" stop-color="#ff76a8"/>
     </linearGradient>
-    <linearGradient id="dock" x1="0" x2="1">
-      <stop offset="0" stop-color="#ff9f43"/>
-      <stop offset="1" stop-color="#ff5f6d"/>
+    <linearGradient id="hero-dock" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb454"/>
+      <stop offset="1" stop-color="#ff638f"/>
     </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#050816" flood-opacity=".35"/>
+    <filter id="hero-shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#050816" flood-opacity=".42"/>
+    </filter>
+    <filter id="hero-soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="28"/>
     </filter>
   </defs>
-  <rect width="1400" height="380" rx="32" fill="url(#background)"/>
-  <circle cx="1230" cy="40" r="230" fill="#6d5dfc" opacity=".13"/>
-  <circle cx="1080" cy="360" r="220" fill="#ff5f6d" opacity=".10"/>
-  <g transform="translate(76 76)">
-    <rect width="176" height="176" rx="44" fill="url(#dock)" filter="url(#shadow)"/>
-    <path d="M42 86h92M42 116h92M72 55v92M104 55v92" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="12" opacity=".96"/>
-    <circle cx="72" cy="55" r="9" fill="#fff"/>
-    <circle cx="104" cy="147" r="9" fill="#fff"/>
+
+  <rect x="10" y="10" width="1580" height="600" rx="42" fill="url(#hero-bg)"/>
+  <circle cx="1460" cy="90" r="220" fill="#5f6bff" opacity=".18" filter="url(#hero-soft)"/>
+  <circle cx="1180" cy="590" r="210" fill="#ff5f9a" opacity=".12" filter="url(#hero-soft)"/>
+  <path d="M820 72C1110 14 1290 88 1570 44" fill="none" stroke="#ffffff" stroke-opacity=".08" stroke-width="2"/>
+  <path d="M900 584C1150 514 1370 590 1580 534" fill="none" stroke="#ffffff" stroke-opacity=".08" stroke-width="2"/>
+
+  <g transform="translate(96 92)">
+    <rect width="116" height="116" rx="32" fill="url(#hero-dock)" filter="url(#hero-shadow)"/>
+    <path d="M30 56h56M30 78h56M49 34v66M69 34v66" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="9"/>
+    <circle cx="49" cy="34" r="7" fill="#fff"/>
+    <circle cx="69" cy="100" r="7" fill="#fff"/>
   </g>
-  <text x="300" y="119" fill="#fff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="64" font-weight="800" letter-spacing="-2">ModelDock</text>
-  <text x="304" y="160" fill="#d7ddff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="23">The performance layer around Ollama + LiteLLM</text>
-  <g font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="18" font-weight="700">
-    <rect x="304" y="195" width="166" height="42" rx="21" fill="#163c46" stroke="#45e3b2"/>
-    <text x="387" y="222" text-anchor="middle" fill="#9fffe0">ROUTE</text>
-    <rect x="482" y="195" width="190" height="42" rx="21" fill="#1e315d" stroke="#62a8ff"/>
-    <text x="577" y="222" text-anchor="middle" fill="#c6dcff">COMPACT</text>
-    <rect x="684" y="195" width="154" height="42" rx="21" fill="#4a2446" stroke="#ff6b9d"/>
-    <text x="761" y="222" text-anchor="middle" fill="#ffd0e1">WARM</text>
+
+  <g font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif">
+    <text x="250" y="119" fill="#a9b8ff" font-size="18" font-weight="800" letter-spacing="3">LOCAL-FIRST AI INFRASTRUCTURE</text>
+    <text x="245" y="207" fill="#ffffff" font-size="88" font-weight="850" letter-spacing="-4">ModelDock</text>
+    <text x="250" y="258" fill="#dce4ff" font-size="30" font-weight="650">Reduce the cold-start tax on local LLMs.</text>
+    <text x="250" y="307" fill="#b9c5ec" font-size="21">Adaptive routing, context reduction, and prewarming</text>
+    <text x="250" y="338" fill="#b9c5ec" font-size="21">around your existing Ollama + LiteLLM stack.</text>
   </g>
-  <g fill="none" stroke="url(#accent)" stroke-linecap="round" stroke-width="7">
-    <path d="M870 216h86"/>
-    <path d="M1172 216h92"/>
+
+  <g font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="17" font-weight="800">
+    <rect x="250" y="392" width="151" height="46" rx="23" fill="#173f48" stroke="#49e6b5" stroke-width="2"/>
+    <text x="325" y="422" text-anchor="middle" fill="#a6ffe4">ROUTE</text>
+    <rect x="413" y="392" width="183" height="46" rx="23" fill="#1d3564" stroke="#62a8ff" stroke-width="2"/>
+    <text x="504" y="422" text-anchor="middle" fill="#c9ddff">COMPACT</text>
+    <rect x="608" y="392" width="171" height="46" rx="23" fill="#4d284d" stroke="#ff76a8" stroke-width="2"/>
+    <text x="693" y="422" text-anchor="middle" fill="#ffd3e4">PREWARM</text>
+    <rect x="791" y="392" width="151" height="46" rx="23" fill="#3c315e" stroke="#c6a5ff" stroke-width="2"/>
+    <text x="866" y="422" text-anchor="middle" fill="#eadfff">PRIVATE</text>
   </g>
-  <g fill="#dbeafe">
-    <circle cx="970" cy="216" r="9"/>
-    <circle cx="1160" cy="216" r="9"/>
+
+  <g transform="translate(995 100)" filter="url(#hero-shadow)">
+    <rect width="505" height="388" rx="32" fill="#0c1530" fill-opacity=".92" stroke="#7186d9" stroke-opacity=".7" stroke-width="2"/>
+    <text x="36" y="52" fill="#ffffff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="19" font-weight="800" letter-spacing="2">REQUEST PATH</text>
+    <g font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif">
+      <rect x="36" y="86" width="126" height="86" rx="20" fill="#162844" stroke="#49e6b5" stroke-width="2"/>
+      <text x="99" y="121" text-anchor="middle" fill="#9effdf" font-size="18" font-weight="800">CLIENTS</text>
+      <text x="99" y="148" text-anchor="middle" fill="#b8c5e9" font-size="14">OpenCode · Hermes</text>
+      <path d="M162 129h38" stroke="#49e6b5" stroke-width="4" stroke-linecap="round"/>
+      <path d="m193 119 12 10-12 10" fill="none" stroke="#49e6b5" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <rect x="205" y="86" width="128" height="86" rx="20" fill="#202c59" stroke="#62a8ff" stroke-width="2"/>
+      <text x="269" y="121" text-anchor="middle" fill="#cae0ff" font-size="18" font-weight="800">POLICY</text>
+      <text x="269" y="148" text-anchor="middle" fill="#b8c5e9" font-size="14">adaptive decisions</text>
+      <path d="M333 129h38" stroke="#62a8ff" stroke-width="4" stroke-linecap="round"/>
+      <path d="m364 119 12 10-12 10" fill="none" stroke="#62a8ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <rect x="376" y="86" width="93" height="86" rx="20" fill="#3a254a" stroke="#ff76a8" stroke-width="2"/>
+      <text x="422" y="121" text-anchor="middle" fill="#ffd1e1" font-size="18" font-weight="800">LLM</text>
+      <text x="422" y="148" text-anchor="middle" fill="#b8c5e9" font-size="14">local first</text>
+
+      <path d="M99 204v28" stroke="#ffffff" stroke-opacity=".35" stroke-width="3"/>
+      <path d="M269 204v28" stroke="#ffffff" stroke-opacity=".35" stroke-width="3"/>
+      <path d="M422 204v28" stroke="#ffffff" stroke-opacity=".35" stroke-width="3"/>
+
+      <rect x="36" y="240" width="126" height="104" rx="20" fill="#142e3b"/>
+      <text x="99" y="276" text-anchor="middle" fill="#9effdf" font-size="17" font-weight="800">COMPACT</text>
+      <text x="99" y="304" text-anchor="middle" fill="#b8c5e9" font-size="14">less stale context</text>
+      <text x="99" y="327" text-anchor="middle" fill="#b8c5e9" font-size="14">same safety boundary</text>
+
+      <rect x="205" y="240" width="128" height="104" rx="20" fill="#1d2b52"/>
+      <text x="269" y="276" text-anchor="middle" fill="#cae0ff" font-size="17" font-weight="800">PREWARM</text>
+      <text x="269" y="304" text-anchor="middle" fill="#b8c5e9" font-size="14">residency-aware</text>
+      <text x="269" y="327" text-anchor="middle" fill="#b8c5e9" font-size="14">bounded keep-alive</text>
+
+      <rect x="376" y="240" width="93" height="104" rx="20" fill="#3c2549"/>
+      <text x="422" y="276" text-anchor="middle" fill="#ffd1e1" font-size="17" font-weight="800">SAFE</text>
+      <text x="422" y="304" text-anchor="middle" fill="#b8c5e9" font-size="14">privacy gates</text>
+      <text x="422" y="327" text-anchor="middle" fill="#b8c5e9" font-size="14">fallbacks</text>
+    </g>
   </g>
-  <g filter="url(#shadow)">
-    <rect x="956" y="144" width="216" height="144" rx="24" fill="#11182f" stroke="#62a8ff" stroke-width="3"/>
-    <text x="981" y="197" fill="#fff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="29" font-weight="800">LiteLLM</text>
-    <text x="981" y="228" fill="#aebcf0" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="17">gateway + observability</text>
-    <text x="981" y="256" fill="#aebcf0" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="17">tokens + costs stay here</text>
-  </g>
-  <g fill="#fff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif">
-    <text x="872" y="119" font-size="19" font-weight="700">client request</text>
-    <text x="1268" y="177" font-size="19" font-weight="700">local / cloud</text>
-    <text x="1268" y="222" font-size="18">Ollama</text>
-    <text x="1268" y="254" font-size="18">optional provider</text>
-  </g>
-  <text x="78" y="321" fill="#c8d1ff" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="18">OpenCode · Hermes · Claude Code · Cline</text>
-  <text x="1268" y="321" fill="#ffbdc8" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="18">local-first by default</text>
+
+  <text x="101" y="566" fill="#aebcf0" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="18">Model-agnostic · additive · keeps LiteLLM observability intact</text>
+  <text x="1498" y="566" text-anchor="end" fill="#ffbed6" font-family="ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif" font-size="18" font-weight="700">Ollama + LiteLLM</text>
 </svg>

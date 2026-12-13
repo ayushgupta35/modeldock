@@ -5,6 +5,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 required=(
   README.md
   assets/modeldock.svg
+  assets/modeldock-architecture.svg
   CONTRIBUTING.md
   SECURITY.md
   LICENSE
@@ -167,6 +168,8 @@ grep -q 'LITELLM_ADAPTIVE_UNLOAD_ON_PRESSURE' "$ROOT/docs/adaptive.md"
 grep -q 'input-rate-per-million' "$ROOT/scripts/evaluate-adaptive.py"
 grep -q 'cold_request_latency_ms' "$ROOT/scripts/evaluate-adaptive.py"
 grep -q 'modeldock' "$ROOT/pyproject.toml"
+grep -q 'assets/modeldock-architecture.svg' "$ROOT/README.md"
+grep -q 'assets/modeldock.svg' "$ROOT/README.md"
 grep -q 'model add' "$ROOT/README.md"
 grep -q 'models --all' "$ROOT/README.md"
 grep -q 'catalog sync' "$ROOT/README.md"
