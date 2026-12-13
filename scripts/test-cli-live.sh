@@ -2,6 +2,9 @@
 set -euo pipefail
 
 MODELDOCK_BIN="${MODELDOCK_EXECUTABLE:-$(command -v modeldock || true)}"
+if [[ -z "$MODELDOCK_BIN" && -x "${HOME}/.local/bin/modeldock" ]]; then
+  MODELDOCK_BIN="${HOME}/.local/bin/modeldock"
+fi
 if [[ -z "$MODELDOCK_BIN" && -x "${LITELLM_RUNTIME_DIR:-.runtime}/.venv/bin/modeldock" ]]; then
   MODELDOCK_BIN="${LITELLM_RUNTIME_DIR:-.runtime}/.venv/bin/modeldock"
 fi
