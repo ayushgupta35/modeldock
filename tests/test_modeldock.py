@@ -1,4 +1,6 @@
 import json
+import os
+import plistlib
 import sys
 import tempfile
 import unittest
@@ -14,7 +16,7 @@ from modeldock.auth import discover_api_key  # noqa: E402
 from modeldock.catalog import catalog_rows  # noqa: E402
 from modeldock.errors import ModelDockError  # noqa: E402
 from modeldock.registry import LiteLLMConfig, ModelRegistry, RouteStore  # noqa: E402
-from modeldock.runtime import RuntimePaths  # noqa: E402
+from modeldock.runtime import RuntimePaths, discover_runtime, resolve_runtime_paths  # noqa: E402
 from modeldock.sources import ModelSource, hf_resolve_url, resource_fit  # noqa: E402
 from modeldock.terminal import Terminal  # noqa: E402
 
@@ -543,6 +545,121 @@ model_list:
         message = error.getvalue()
         self.assertIn("did you mean `--local`", message)
         self.assertNotIn("Traceback", message)
+
+    def test_runtime_discovery_prefers_explicit_config_and_runtime(self):
+        explicit_config = self.paths.root / "explicit.yaml"
+        explicit_config.write_text("model_list: []\n", encoding="utf-8")
+        discovered = resolve_runtime_paths(self.paths.root / "state", explicit_config)
+        self.assertEqual(discovered.root, (self.paths.root / "state").resolve())
+        self.assertEqual(discovered.config, explicit_config.resolve())
+        self.assertEqual(discovered.discovery_source, "explicit --config")
+
+    def test_runtime_discovery_uses_environment_config_outside_repo(self):
+        config = self.paths.root / "managed.yaml"
+        config.write_text("model_list: []\n", encoding="utf-8")
+        with patch.dict(
+            os.environ,
+            {"MODELDOCK_CONFIG": str(config), "LITELLM_CONFIG": ""},
+            clear=True,
+        ), patch("modeldock.runtime.shutil_which", return_value=None), patch(
+            "modeldock.runtime.Path.cwd", return_value=Path("/tmp/unrelated-cwd")
+        ):
+            discovered = discover_runtime()
+        self.assertEqual(discovered.config, config.resolve())
+        self.assertIn("MODELDOCK_CONFIG", discovered.source)
+
+    def test_runtime_discovery_reads_launchd_plist_working_directory(self):
+        runtime = self.paths.root / "managed-runtime"
+        runtime.mkdir()
+        (runtime / "config.yaml").write_text("model_list: []\n", encoding="utf-8")
+        home = self.paths.root / "home"
+        plist_dir = home / "Library" / "LaunchAgents"
+        plist_dir.mkdir(parents=True)
+        (plist_dir / "local.litellm.router.plist").write_bytes(
+            plistlib.dumps(
+                {
+                    "Label": "local.litellm.router",
+                    "WorkingDirectory": str(runtime),
+                    "ProgramArguments": ["/bin/bash", str(runtime / "run-router.sh")],
+                }
+            )
+        )
+        with patch("modeldock.runtime.Path.home", return_value=home), patch(
+            "modeldock.runtime.shutil_which", return_value=None
+        ), patch("modeldock.runtime.Path.cwd", return_value=Path("/tmp/unrelated-cwd")):
+            discovered = discover_runtime()
+        self.assertEqual(discovered.root, runtime.resolve())
+        self.assertEqual(discovered.config, (runtime / "config.yaml").resolve())
+
+    def test_runtime_discovery_rejects_ambiguous_known_configs(self):
+        home = self.paths.root / "home"
+        first = home / ".modeldock"
+        second = home / ".config" / "modeldock"
+        first.mkdir(parents=True)
+        second.mkdir(parents=True)
+        (first / "config.yaml").write_text("model_list: []\n", encoding="utf-8")
+        (second / "config.yaml").write_text("model_list: []\n", encoding="utf-8")
+        with patch("modeldock.runtime.Path.home", return_value=home), patch(
+            "modeldock.runtime.shutil_which", return_value=None
+        ), patch("modeldock.runtime.Path.cwd", return_value=Path("/tmp/unrelated-cwd")):
+            with self.assertRaises(ModelDockError) as raised:
+                discover_runtime()
+        self.assertIn("multiple LiteLLM runtime configs", str(raised.exception))
+        self.assertIn("--config PATH", str(raised.exception))
+
+    def test_config_all_reports_manual_and_missing_litellm_without_failing(self):
+        opencode_path = self.paths.root / "opencode.json"
+        hermes_path = self.paths.root / "hermes.yaml"
+        output = StringIO()
+        with redirect_stdout(output):
+            result = main(
+                [
+                    "--runtime-dir",
+                    str(self.paths.root),
+                    "--config",
+                    str(self.paths.root / "missing.yaml"),
+                    "config",
+                    "--all",
+                    "--opencode-path",
+                    str(opencode_path),
+                    "--hermes-path",
+                    str(hermes_path),
+                ]
+            )
+        self.assertEqual(result, 0)
+        rendered = output.getvalue()
+        self.assertIn("MANUAL", rendered)
+        self.assertIn("Claude Code", rendered)
+        self.assertIn("Cline", rendered)
+        self.assertIn("BLOCKED", rendered)
+        self.assertIn("modeldock setup --dry-run", rendered)
+        self.assertTrue(opencode_path.exists())
+        self.assertTrue(hermes_path.exists())
+
+    def test_config_all_json_uses_component_statuses(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            result = main(
+                [
+                    "--runtime-dir",
+                    str(self.paths.root),
+                    "--config",
+                    str(self.paths.root / "missing.yaml"),
+                    "--json",
+                    "config",
+                    "--all",
+                    "--opencode-path",
+                    str(self.paths.root / "opencode.json"),
+                    "--hermes-path",
+                    str(self.paths.root / "hermes.yaml"),
+                ]
+            )
+        self.assertEqual(result, 0)
+        payload = json.loads(output.getvalue())
+        by_client = {item["client"]: item for item in payload["clients"]}
+        self.assertEqual(by_client["opencode"]["status"], "added")
+        self.assertEqual(by_client["claude"]["status"], "manual")
+        self.assertEqual(payload["litellm"]["status"], "blocked")
 
     def test_json_output_is_pure_and_no_color_is_respected(self):
         with patch("modeldock.cli.ollama_tags", return_value=[{"name": "local"}]):

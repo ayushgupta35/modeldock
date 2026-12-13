@@ -14,6 +14,36 @@ The common single-dash compatibility forms `-local`, `-all`, `-cloud`, `-json`,
 and `-no-color` are accepted; canonical documentation uses double dashes.
 Unknown options produce a concise suggestion instead of a Python traceback.
 
+## Runtime and config discovery
+
+When `--runtime-dir` or `--config PATH` is not supplied, ModelDock resolves an
+existing installation in this order:
+
+1. `MODELDOCK_CONFIG` or `LITELLM_CONFIG`
+2. `MODELDOCK_RUNTIME_DIR` or `LITELLM_RUNTIME_DIR`
+3. the active LiteLLM launchd service and its plist
+4. known managed locations such as `~/litellm-ollama-stack/.runtime`
+5. a repository `.runtime` discovered from the current directory or
+   `MODELDOCK_REPO_ROOT`
+6. a new, unused `~/.modeldock` state directory
+
+The resolver never creates a replacement LiteLLM config because the current
+working directory changed. If two valid configs exist at the same discovery
+level, the command stops with both paths and tells you to choose one with
+`--config PATH`. The explicit option can appear before or after the command:
+
+```text
+modeldock --config ~/.config/litellm/config.yaml config --all
+modeldock config --all --config ~/.config/litellm/config.yaml
+```
+
+`config --all` is additive and reports each component as `ADDED`, `REUSED`,
+`MANUAL`, or `BLOCKED`. Missing LiteLLM config does not prevent safe OpenCode
+or Hermes merges; the summary explains the missing path and suggests
+`modeldock setup --dry-run` or an explicit `--config PATH`. Claude Code and
+Cline remain manual-only because their settings are environment- or secret
+store-backed, and the summary includes the exact setup steps.
+
 ## Diagnostics
 
 ```text

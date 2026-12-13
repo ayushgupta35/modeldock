@@ -47,9 +47,18 @@ class Terminal:
     def status(self, value: str) -> str:
         normalized = value.lower()
         if self.color:
-            if normalized in {"ok", "ready", "available", "configured", "complete", "measured"}:
+            if normalized in {
+                "ok",
+                "ready",
+                "available",
+                "configured",
+                "complete",
+                "measured",
+                "added",
+                "reused",
+            }:
                 return self.style("✓", GREEN)
-            if normalized in {"manual", "unknown", "unavailable", "dry-run"}:
+            if normalized in {"manual", "unknown", "unavailable", "dry-run", "skipped"}:
                 return self.style("!", YELLOW)
             if normalized in {"failed", "error", "blocked"}:
                 return self.style("✗", RED)
@@ -61,10 +70,13 @@ class Terminal:
             "configured": "CONFIGURED",
             "complete": "COMPLETE",
             "measured": "MEASURED",
+            "added": "ADDED",
+            "reused": "REUSED",
             "manual": "MANUAL",
             "unknown": "UNKNOWN",
             "unavailable": "UNAVAILABLE",
             "dry-run": "DRY-RUN",
+            "skipped": "SKIPPED",
             "failed": "FAILED",
             "error": "ERROR",
             "blocked": "BLOCKED",

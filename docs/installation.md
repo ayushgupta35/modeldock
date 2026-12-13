@@ -49,8 +49,15 @@ Setup delegates stack lifecycle work to the existing idempotent installer. It
 reuses an existing runtime `.env` and LiteLLM config, creates missing runtime
 directories and launchd templates, installs only missing dependencies, starts
 or reuses PostgreSQL/Ollama/LiteLLM, and runs health checks. It never prints
-the master key. Use `MODELDOCK_REPO_ROOT` when invoking the installed package
-from outside the checkout.
+the master key.
+
+Installed commands can run from any working directory. ModelDock first checks
+explicit `--runtime-dir`/`--config` values, configured environment variables,
+the active LiteLLM launchd plist, known managed runtime locations, and the
+repository runtime marker before falling back to `~/.modeldock`. If multiple
+valid configs are found at the same level, it refuses to guess and reports an
+explicit `--config PATH` remediation. `MODELDOCK_REPO_ROOT` remains available
+when the repository checkout is not discoverable.
 
 External package-manager and service operations are not one database
 transaction: if a dependency install or health check fails, setup reports the
@@ -134,6 +141,12 @@ Apply the safe merge:
 ```bash
 modeldock config --all
 ```
+
+`config --all` does not require every component to be file-editable. It writes
+safe OpenCode/Hermes changes, reports Claude Code and Cline as `MANUAL` with
+their exact environment/UI steps, and reports a missing or conflicting
+LiteLLM config as `BLOCKED` with a setup or `--config PATH` remediation rather
+than raising a raw exception.
 
 Individual commands are `modeldock config opencode`, `hermes`, `claude`,
 `cline`, and `litellm`; the canonical namespace is

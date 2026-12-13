@@ -46,7 +46,7 @@ from .http import (
 )
 from .onboarding import HERMES_CONFIG, OPENCODE_CONFIG, configure_clients, run_setup
 from .registry import LiteLLMConfig, ModelRegistry, RouteStore
-from .runtime import RuntimePaths, resolve_runtime_dir
+from .runtime import RuntimePaths, resolve_runtime_paths
 from .sources import ModelSource, download_hf, hf_resolve_url
 from .terminal import Terminal, compact_bytes
 
@@ -92,16 +92,26 @@ def _normalize_argv(argv: list[str] | None) -> list[str] | None:
     }
     normalized: list[str] = []
     global_flags: list[str] = []
-    for token in argv:
+    global_options: list[str] = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--config" and index + 1 < len(argv):
+            global_options.extend((token, argv[index + 1]))
+            index += 2
+            continue
         if token in {"--no-color", "-no-color"}:
             global_flags.append("--no-color")
         elif token == "--json":
             global_flags.append("--json")
         else:
             normalized.append(aliases.get(token, token))
+        index += 1
     for flag in reversed(global_flags):
         if flag not in normalized:
             normalized.insert(0, flag)
+    for option in reversed(global_options):
+        normalized.insert(0, option)
     return normalized
 
 
@@ -129,6 +139,19 @@ def _safe_model_name(source: ModelSource, requested: str | None) -> str:
 
 def _terminal() -> Terminal:
     return Terminal(no_color=_NO_COLOR)
+
+
+def _config_status(value: dict[str, Any]) -> str:
+    status = str(value.get("status", "unknown"))
+    if status in {"manual", "manual-only"}:
+        return "manual"
+    if status in {"blocked", "skipped"}:
+        return status
+    if status in {"configured", "added"}:
+        return "added" if value.get("changed") else "reused"
+    if status in {"unchanged", "reused"}:
+        return "reused"
+    return status
 
 
 def _print_human(value: Any) -> None:
@@ -322,25 +345,43 @@ def _print_human(value: Any) -> None:
         terminal.note("No files were written." if value.get("dry_run") else "Only additive changes were applied.")
         rows = []
         for client in value.get("clients", []):
+            status = _config_status(client)
             rows.append(
                 [
                     client.get("client", "unknown"),
-                    terminal.status(str(client.get("status", "unknown"))),
+                    terminal.status(status),
                     "yes" if client.get("written") else "no",
                     ", ".join(client.get("changed", [])) or "none",
                 ]
             )
         if rows:
             terminal.table(["Client", "Status", "Written", "Changed paths"], rows)
+        for client in value.get("clients", []):
+            reason = client.get("reason")
+            if reason:
+                terminal.note(f"{client.get('client', 'client')}: {reason}")
+            remediation = client.get("remediation")
+            if remediation:
+                terminal.note(f"  remediation: {remediation}")
+            steps = client.get("steps")
+            if steps:
+                terminal.note(f"  manual setup for {client.get('client', 'client')}:")
+                for step in steps:
+                    print(f"    - {step}")
         if value.get("litellm"):
             litellm = value["litellm"]
+            litellm_status = _config_status(litellm)
             print()
             terminal.key_values(
                 [
-                    ("LiteLLM", terminal.status(str(litellm.get("status", "unknown")))),
+                    ("LiteLLM", terminal.status(litellm_status)),
                     ("LiteLLM changes", ", ".join(litellm.get("changed", [])) or "none"),
                 ]
             )
+            if litellm.get("reason"):
+                terminal.note(f"litellm: {litellm['reason']}")
+            if litellm.get("remediation"):
+                terminal.note(f"  remediation: {litellm['remediation']}")
         return
     terminal.key_values((key, item) for key, item in value.items())
 
@@ -962,35 +1003,109 @@ def _cmd_config_client(
     as_json: bool,
 ) -> int:
     client = getattr(args, "client_name", None) or getattr(args, "config_name", None)
-    if client == "all" or getattr(args, "configure_all", False):
+    configure_all = client == "all" or getattr(args, "configure_all", False)
+    if configure_all:
         clients = ["opencode", "hermes", "claude", "cline"]
     else:
         clients = [client]
+    explicit_config = getattr(args, "config_path", None)
+    explicit_litellm = getattr(args, "litellm_path", None)
+    nested_path = getattr(args, "path", None)
+    litellm_path = (
+        Path(explicit_config).expanduser()
+        if explicit_config
+        else Path(explicit_litellm).expanduser()
+        if explicit_litellm
+        else Path(nested_path).expanduser()
+        if client == "litellm" and nested_path
+        else paths.config
+    )
     if client == "litellm":
-        result = LiteLLMConfig(
-            Path(args.path).expanduser() if args.path else paths.config
-        ).configure_modeldock(dry_run=args.dry_run)
+        try:
+            result = LiteLLMConfig(litellm_path).configure_modeldock(dry_run=args.dry_run)
+        except ModelDockError as exc:
+            if "does not exist" not in str(exc):
+                raise
+            result = {
+                "client": "litellm",
+                "status": "blocked",
+                "path": str(litellm_path),
+                "changed": [],
+                "written": False,
+                "dry_run": args.dry_run,
+                "preserved_unrelated_config": True,
+                "reason": str(exc),
+                "remediation": (
+                    "run `modeldock setup --dry-run` to plan the missing stack, or "
+                    "rerun with `--config PATH` for an existing LiteLLM config"
+                ),
+            }
         result["authentication"] = credential_metadata(
             paths,
             api_key_env=getattr(args, "api_key_env", None),
             api_key_file=getattr(args, "api_key_file", None),
         )
+        result["status"] = _config_status(result)
         _print(result, as_json)
         return 0
-    result = configure_clients(
-        clients,
-        dry_run=args.dry_run,
-        opencode_path=Path(args.path).expanduser() if client == "opencode" and args.path else (
-            Path(args.opencode_path).expanduser() if getattr(args, "opencode_path", None) else None
-        ),
-        hermes_path=Path(args.path).expanduser() if client == "hermes" and args.path else (
-            Path(args.hermes_path).expanduser() if getattr(args, "hermes_path", None) else None
-        ),
-    )
-    if client == "all" or getattr(args, "configure_all", False):
-        result["litellm"] = LiteLLMConfig(
-            Path(args.litellm_path).expanduser() if getattr(args, "litellm_path", None) else paths.config
-        ).configure_modeldock(dry_run=args.dry_run)
+
+    results: list[dict[str, Any]] = []
+    for selected_client in clients:
+        try:
+            configured = configure_clients(
+                [selected_client],
+                dry_run=args.dry_run,
+                opencode_path=Path(args.path).expanduser()
+                if selected_client == "opencode" and getattr(args, "path", None)
+                else (
+                    Path(args.opencode_path).expanduser()
+                    if selected_client == "opencode" and getattr(args, "opencode_path", None)
+                    else None
+                ),
+                hermes_path=Path(args.path).expanduser()
+                if selected_client == "hermes" and getattr(args, "path", None)
+                else (
+                    Path(args.hermes_path).expanduser()
+                    if selected_client == "hermes" and getattr(args, "hermes_path", None)
+                    else None
+                ),
+            )
+            results.extend(configured["clients"])
+        except ModelDockError as exc:
+            if not configure_all:
+                raise
+            results.append(
+                {
+                    "client": selected_client,
+                    "status": "blocked",
+                    "written": False,
+                    "changed": [],
+                    "reason": str(exc),
+                    "remediation": f"inspect the {selected_client} config and rerun after resolving the conflict",
+                }
+            )
+    for item in results:
+        item["status"] = _config_status(item)
+    result = {"clients": results, "dry_run": args.dry_run}
+    if configure_all:
+        try:
+            result["litellm"] = LiteLLMConfig(litellm_path).configure_modeldock(dry_run=args.dry_run)
+        except ModelDockError as exc:
+            result["litellm"] = {
+                "client": "litellm",
+                "status": "blocked",
+                "path": str(litellm_path),
+                "changed": [],
+                "written": False,
+                "dry_run": args.dry_run,
+                "preserved_unrelated_config": True,
+                "reason": str(exc),
+                "remediation": (
+                    "run `modeldock setup --dry-run` to plan missing components, or "
+                    "rerun with `--config PATH` for an existing LiteLLM config"
+                ),
+            }
+        result["litellm"]["status"] = _config_status(result["litellm"])
     _print(result, as_json)
     return 0
 
@@ -1002,7 +1117,15 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
     )
-    parser.add_argument("--runtime-dir", help="runtime state directory (default: existing .runtime or ~/.modeldock)")
+    parser.add_argument(
+        "--runtime-dir",
+        help="runtime state directory (default: discovered managed runtime, then ~/.modeldock)",
+    )
+    parser.add_argument(
+        "--config",
+        dest="config_path",
+        help="explicit LiteLLM config path (overrides runtime discovery)",
+    )
     parser.add_argument("--ollama-url", help="Ollama base URL")
     parser.add_argument("--litellm-url", help="LiteLLM base URL")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
@@ -1137,6 +1260,7 @@ def _parser() -> argparse.ArgumentParser:
     config.add_argument("--opencode-path", help="OpenCode JSON path when using --all")
     config.add_argument("--hermes-path", help="Hermes YAML path when using --all")
     config.add_argument("--litellm-path", help="LiteLLM YAML path when using --all")
+    config.add_argument("--config", dest="config_path", default=argparse.SUPPRESS, help="explicit LiteLLM YAML path")
     config.add_argument("--dry-run", action="store_true", help="show changes without writing files")
     config_sub = config.add_subparsers(dest="config_name", required=False)
     for client_name, help_text in {
@@ -1150,6 +1274,7 @@ def _parser() -> argparse.ArgumentParser:
         client_parser.add_argument("--dry-run", action="store_true", help="show changes without writing the file")
     litellm_alias = config_sub.add_parser("litellm", help="add ModelDock's hook and alias without replacing LiteLLM settings")
     litellm_alias.add_argument("--path", help="LiteLLM YAML path (default: runtime config)")
+    litellm_alias.add_argument("--config", dest="config_path", default=argparse.SUPPRESS, help="explicit LiteLLM YAML path")
     litellm_alias.add_argument("--dry-run", action="store_true", help="show changes without writing the file")
     litellm_alias.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     litellm_alias.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
@@ -1192,7 +1317,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(_normalize_argv(argv))
     global _NO_COLOR
     _NO_COLOR = bool(args.no_color)
-    paths = RuntimePaths(resolve_runtime_dir(args.runtime_dir))
+    paths = resolve_runtime_paths(args.runtime_dir, getattr(args, "config_path", None))
     configured_endpoints = ServiceEndpoints.from_env()
     setup_key_env = getattr(args, "litellm_api_key_env", None)
     setup_key_file = getattr(args, "litellm_api_key_file", None)

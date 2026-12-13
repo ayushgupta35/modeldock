@@ -72,6 +72,12 @@ OpenCode and Hermes are merged additively with backups; Claude Code and Cline
 receive honest manual instructions where their settings are environment- or
 secret-store-backed.
 
+Installed commands also work outside the checkout: ModelDock discovers the
+active managed LiteLLM runtime from explicit paths, environment variables,
+launchd, known runtime locations, and repository markers before falling back
+to `~/.modeldock`. If discovery finds competing configs, it refuses to guess;
+choose one explicitly with `modeldock --config /path/to/config.yaml ...`.
+
 For an existing LiteLLM proxy with a pre-minted key, inspect first and pass the
 controlled source explicitly:
 
@@ -142,6 +148,11 @@ methodology with `scripts/evaluate-adaptive.py`; see
 | Sync catalogs | `modeldock catalog sync --dry-run` |
 | Configure clients | `modeldock config opencode` or `modeldock config --all` |
 | Clear ModelDock cache | `modeldock cache clear` |
+
+`modeldock config --all` reports `ADDED`, `REUSED`, `MANUAL`, and `BLOCKED`
+components. Manual-only clients include exact setup steps, and a missing
+LiteLLM config produces an actionable setup/`--config` note without blocking
+safe client merges.
 
 Use `--json` for machine-readable output and `--no-color` or `NO_COLOR=1` for
 plain terminal output. `modeldock eval` supports repeated warm samples and
