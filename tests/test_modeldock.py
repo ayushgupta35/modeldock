@@ -2,7 +2,7 @@ import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -15,6 +15,7 @@ from modeldock.errors import ModelDockError  # noqa: E402
 from modeldock.registry import LiteLLMConfig, ModelRegistry, RouteStore  # noqa: E402
 from modeldock.runtime import RuntimePaths  # noqa: E402
 from modeldock.sources import ModelSource, hf_resolve_url, resource_fit  # noqa: E402
+from modeldock.terminal import Terminal  # noqa: E402
 
 
 class ModelDockUnitTests(unittest.TestCase):
@@ -368,6 +369,100 @@ model_list:
                 )
             local_rows = json.loads(output.getvalue())["models"]
             self.assertEqual([row["id"] for row in local_rows], ["local-model"])
+
+    def test_models_human_table_is_aligned_and_single_dash_alias_is_friendly(self):
+        with patch("modeldock.cli.ollama_tags", return_value=[
+            {"name": "a-model-with-long-punctuation/v1"},
+            {"name": "tiny"},
+        ]):
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(
+                    main(["--runtime-dir", str(self.paths.root), "models", "-local"]),
+                    0,
+                )
+        rendered = output.getvalue()
+        self.assertIn("Model catalog", rendered)
+        self.assertIn("a-model-with-long-punctuation/v1", rendered)
+        self.assertNotIn("\t", rendered)
+        header = next(line for line in rendered.splitlines() if "Model" in line and "Source" in line)
+        row = next(line for line in rendered.splitlines() if "a-model-with-long-punctuation/v1" in line)
+        self.assertEqual(header.index("Source"), row.index("local"))
+        self.assertEqual(header.index("Provider"), row.index("ollama"))
+
+    def test_invalid_flag_has_actionable_error_without_traceback(self):
+        error = StringIO()
+        with redirect_stderr(error):
+            with self.assertRaises(SystemExit) as raised:
+                main(["models", "--loc"])
+        self.assertEqual(raised.exception.code, 2)
+        message = error.getvalue()
+        self.assertIn("did you mean `--local`", message)
+        self.assertNotIn("Traceback", message)
+
+    def test_json_output_is_pure_and_no_color_is_respected(self):
+        with patch("modeldock.cli.ollama_tags", return_value=[{"name": "local"}]):
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(
+                    main(
+                        [
+                            "--runtime-dir",
+                            str(self.paths.root),
+                            "models",
+                            "--local",
+                            "--json",
+                            "--no-color",
+                        ]
+                    ),
+                    0,
+                )
+        self.assertNotIn("\033[", output.getvalue())
+        self.assertEqual(json.loads(output.getvalue())["models"][0]["id"], "local")
+
+    def test_terminal_tty_color_and_plain_modes(self):
+        class FakeTTY(StringIO):
+            def isatty(self):
+                return True
+
+        colored = FakeTTY()
+        Terminal(stream=colored).table(["Name", "Status"], [["model", "OK"]])
+        self.assertIn("\033[", colored.getvalue())
+        plain = FakeTTY()
+        Terminal(stream=plain, no_color=True).table(["Name", "Status"], [["model", "OK"]])
+        self.assertNotIn("\033[", plain.getvalue())
+
+    def test_cli_eval_benchmark_reports_aggregates(self):
+        output = StringIO()
+        with patch(
+            "modeldock.cli._model_test",
+            side_effect=[
+                {"model": "auto", "ok": True, "latency_ms": 10.0},
+                {"model": "auto", "ok": True, "latency_ms": 20.0},
+                {"model": "auto", "ok": True, "latency_ms": 30.0},
+            ],
+        ) as model_test, redirect_stdout(output):
+            self.assertEqual(
+                main(
+                    [
+                        "--runtime-dir",
+                        str(self.paths.root),
+                        "--json",
+                        "eval",
+                        "auto",
+                        "--samples",
+                        "3",
+                        "--keep-alive",
+                        "30m",
+                    ]
+                ),
+                0,
+            )
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["warm"]["sample_count"], 3)
+        self.assertEqual(result["warm"]["p95_ms"], 30.0)
+        self.assertEqual(result["prewarm_impact"]["status"], "not_measured")
+        self.assertEqual(model_test.call_args.args[-1], "30m")
 
     def test_catalog_sync_preserves_client_config_and_is_idempotent(self):
         opencode_path = self.paths.root / "opencode.json"

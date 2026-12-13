@@ -87,6 +87,27 @@ def ollama_ps(endpoints: ServiceEndpoints, timeout: float = 5) -> list[dict[str,
     return [item for item in models if isinstance(item, dict)]
 
 
+def ollama_unload(endpoints: ServiceEndpoints, tag: str, timeout: float = 180) -> None:
+    json_request(
+        f"{endpoints.ollama}/api/generate",
+        method="POST",
+        payload={
+            "model": tag,
+            "prompt": "",
+            "stream": False,
+            "keep_alive": 0,
+            "options": {"num_predict": 1},
+        },
+        timeout=timeout,
+    )
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if not any(item.get("name") == tag for item in ollama_ps(endpoints, timeout=10)):
+            return
+        time.sleep(0.5)
+    raise ModelDockError(f"Ollama model remained resident after unload request: {tag}")
+
+
 def ollama_show(endpoints: ServiceEndpoints, tag: str, timeout: float = 10) -> dict[str, Any]:
     return json_request(f"{endpoints.ollama}/api/show", method="POST", payload={"name": tag}, timeout=timeout)
 

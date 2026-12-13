@@ -1,11 +1,18 @@
 # ModelDock CLI
 
-The package entry point is `modeldock`. Use `--json` before a command for
-machine-readable output and `--runtime-dir` to isolate state:
+The package entry point is `modeldock`. Use `--json` before or after a command
+for machine-readable output and `--runtime-dir` to isolate state:
 
 ```bash
 modeldock --runtime-dir /path/to/runtime --json status
 ```
+
+Human output uses aligned tables and readable status markers when attached to a
+color-capable terminal. Piped output is plain text. Set `NO_COLOR=1` or pass
+`--no-color` to force plain output. JSON output never contains ANSI decoration.
+The common single-dash compatibility forms `-local`, `-all`, `-cloud`, `-json`,
+and `-no-color` are accepted; canonical documentation uses double dashes.
+Unknown options produce a concise suggestion instead of a Python traceback.
 
 ## Diagnostics
 
@@ -104,7 +111,9 @@ modeldock route status
 modeldock route add <name>
 modeldock route remove <name>
 modeldock route use <name>
-modeldock eval <name>
+modeldock eval <name> [--samples N] [--warm-samples N]
+modeldock eval <name> --cold-samples N --warm-samples N \
+  --ollama-model <exact-local-tag>
 modeldock prewarm [<name>]
 ```
 
@@ -112,7 +121,13 @@ modeldock prewarm [<name>]
 is supplied. Route state is atomic JSON under the runtime directory. The
 stable client-facing `auto` alias is never removed. `eval` reports measured
 request latency and response availability; it does not duplicate LiteLLM
-usage or spend accounting.
+usage or spend accounting. `--samples` controls warm samples, while
+`--cold-samples` unloads only the explicitly named `--ollama-model` before each
+cold request and `--warm-samples` controls the follow-up warm sample count.
+The benchmark records mean, median, p95, min, max, and range where samples are
+available. It refuses a cold run without an exact Ollama tag and leaves
+prewarm-impact measurement separate so a benchmark does not add an extra model
+load implicitly.
 
 ## Cache
 

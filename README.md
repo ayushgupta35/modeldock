@@ -16,26 +16,48 @@
   <img src="https://img.shields.io/badge/platform-macOS--first-111827" alt="macOS first">
 </p>
 
-## The headline
+## The measured story
 
-> **98.06% fewer estimated input tokens** — 9,738 → 189<br>
-> **98.49% fewer context characters** — 38,601 → 581
+> **60.30% fewer estimated input tokens** — 16,026 → 6,346<br>
+> **60.40% fewer context characters** — 63,048 → 25,028
 
-Measured on the bundled repetitive coding-agent context-optimization fixture,
-not a universal guarantee. The same fixture removed **1 duplicate tool message**,
-cut tool-schema text from **348 → 174 characters**, and measured a **115.17 ms
-warm median** across `n=5` authenticated requests. At a clearly hypothetical
-`$2 / 1,000,000 input tokens`, that fixture is **$0.019098 projected**—not an
-actual bill or LiteLLM spend result.
+Measured across **5 deterministic coding-agent fixtures**: a simple question,
+duplicated tool output, repeated file context, a long stale conversation, and
+repeated tool schemas. This is bundled fixture evidence, not a universal
+guarantee. The run removed **1 duplicate message**, removed **4 duplicate tool
+entries**, compacted **1 sample**, and reduced tool-schema text **66.67%**
+(1,044 → 348 characters). At a clearly hypothetical `$2 / 1,000,000 input
+tokens`, the run is **$0.019360 projected**—not an actual bill or LiteLLM spend
+result.
 
-| What the fixture measures | Before | After | Result |
+| What the 5-fixture run measures | Before | After | Result |
+|---|---:|---:|---:|
+| Estimated input tokens | 16,026 | 6,346 | **60.40% fewer** |
+| Context characters | 63,048 | 25,028 | **60.30% fewer** |
+| Tool-schema characters | 1,044 | 348 | **66.67% fewer** |
+| Duplicate messages / tool entries | 1 / 4 | 0 / 0 | **5 removed** |
+| Compacted samples | 0 | 1 | **1 compacted** |
+
+<sub>Reproduce it with <code>python3 scripts/evaluate-adaptive.py --config config/config.example.yaml --samples 5 --input-rate-per-million 2</code>. See the <a href="docs/evaluation.md">methodology and limitations</a>.</sub>
+
+### Historical single-fixture result
+
+The original stress fixture measured **98.06% fewer estimated input tokens**
+(9,738 → 189) and **98.49% fewer context characters** (38,601 → 581), with
+**1 duplicate tool message** removed and a **115.17 ms warm median** across
+`n=5` authenticated requests. It remains useful as a deliberately repetitive
+stress case, but is not representative of the 5-fixture aggregate above.
+
+| Historical fixture measure | Before | After | Result |
 |---|---:|---:|---:|
 | Estimated input tokens | 9,738 | 189 | **98.06% fewer** |
 | Context characters | 38,601 | 581 | **98.49% fewer** |
 | Duplicate tool messages | 1 | 0 | **1 removed** |
 | Warm request latency | — | 115.17 ms median | measured, `n=5` |
 
-<sub>Reproduce it with <code>python3 scripts/evaluate-adaptive.py --config config/config.example.yaml --input-rate-per-million 2</code>. See the <a href="docs/evaluation.md">methodology and limitations</a>.</sub>
+At the same hypothetical rate, that historical fixture was **$0.019098
+projected**. Neither figure is actual billing or a promise of per-request
+savings.
 
 ## Local LLMs without the cold-start tax
 
@@ -45,18 +67,22 @@ memory pressure. **ModelDock's product goal** is to reduce avoidable cold
 starts with adaptive prewarming, residency-aware routing, context reduction,
 and safe fallback behavior—not to promise that every model load is instant.
 
-One controlled run on the managed local runtime measured:
+The latest controlled repeated run on the managed local runtime measured:
 
 | Phase | Result |
 |---|---:|
-| Cold `auto` request after unloading the named Ollama model | **1,090.30 ms**, `n=1` |
-| Following warm requests | **258.25 ms median**, `n=5` |
+| Cold `auto` requests after unloading the named Ollama model | **1,110.97 ms median**, `n=2`; range 1,107.04–1,114.91 ms |
+| Following warm requests | **162.91 ms median**, `n=5`; p95 182.46 ms |
+| Separate prewarm follow-up | **120.43 ms**, `n=1`; prewarm request 747.13 ms |
 | Runtime state after samples | model resident; services unchanged |
 
 Hardware was Apple Silicon arm64 macOS with 16 GiB unified memory; the local
 model was `qwen2.5-coder:3b`, configured context `12,288`, and `keep_alive=30m`.
-This is a measured single-run local result, not a universal benchmark. A
-different model still must load, and memory pressure can force unloading.
+The repeated cold/warm run and the one-sample prewarm comparison are measured
+local results, not universal benchmarks. A different model still must load, and
+memory pressure can force unloading. The earlier single-run result remains
+historical: cold **1,090.30 ms**, warm median **258.25 ms** (`n=5`, range
+153.69–286.94 ms).
 Reproduce the controlled check with:
 
 ```bash
@@ -65,11 +91,15 @@ python3 scripts/evaluate-adaptive.py \
   --runtime-dir .runtime \
   --live-model auto \
   --live-ollama-model qwen2.5-coder:3b \
-  --live-cold-samples 1 \
+  --live-cold-samples 2 \
   --live-warm-samples 5 \
   --live-context-tokens 12288 \
   --input-rate-per-million 2
 ```
+
+Add `--live-prewarm-samples 1` to measure one unload → prewarm → follow-up
+sequence separately. The latest sequence measured a 747.13 ms prewarm request
+followed by a 120.43 ms request.
 
 ## What ModelDock does
 

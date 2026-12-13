@@ -59,6 +59,7 @@ required=(
   src/modeldock/registry.py
   src/modeldock/runtime.py
   src/modeldock/sources.py
+  src/modeldock/terminal.py
   tests/test_adaptive_policy.py
   tests/test_evaluate_adaptive.py
   tests/test_modeldock.py
@@ -75,7 +76,8 @@ for script in "$ROOT"/scripts/*.sh; do
   bash -n "$script"
 done
 
-python3 -m py_compile "$ROOT"/src/modeldock/*.py "$ROOT"/scripts/evaluate-modeldock.py
+python3 -m py_compile "$ROOT"/src/modeldock/*.py \
+  "$ROOT"/scripts/evaluate-modeldock.py "$ROOT"/scripts/evaluate-adaptive.py
 PYTHONPATH="$ROOT/src:$ROOT/scripts" python3 -m unittest discover \
   -s "$ROOT/tests" -p 'test_*.py' >/dev/null
 

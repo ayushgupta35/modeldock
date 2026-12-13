@@ -16,6 +16,7 @@ import math
 import os
 import platform
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -80,6 +81,7 @@ def _fixture() -> dict[str, Any]:
         + ("unchanged generated metadata and old tool output. " * 760)
     )
     return {
+        "name": "duplicated_tool_output",
         "model": "auto",
         "messages": [
             {
@@ -125,6 +127,67 @@ def _fixture() -> dict[str, Any]:
     }
 
 
+def _fixture_corpus() -> list[dict[str, Any]]:
+    duplicate = _fixture()
+    return [
+        duplicate,
+        {
+            "name": "simple_question",
+            "model": "auto",
+            "messages": [
+                {"role": "system", "content": "Answer briefly and preserve privacy."},
+                {"role": "user", "content": "What command lists local models?"},
+            ],
+            "tools": [],
+        },
+        {
+            "name": "repeated_file_context",
+            "model": "auto",
+            "messages": [
+                {"role": "system", "content": "You are a coding agent."},
+                {"role": "user", "content": "src/app.py contains the request handler."},
+                {"role": "user", "content": "src/app.py contains the request handler."},
+                {"role": "user", "content": "tests/test_app.py covers the request handler."},
+                {"role": "user", "content": "Implement the smallest safe change."},
+            ],
+            "tools": [],
+        },
+        {
+            "name": "long_stale_conversation",
+            "model": "auto",
+            "messages": [
+                {"role": "system", "content": "Keep the latest decision and never expose secrets."},
+                {
+                    "role": "user",
+                    "content": "Old repository status: generated files unchanged. " * 480,
+                },
+                {"role": "assistant", "content": "Acknowledged the historical status."},
+                {"role": "user", "content": "The current task is to improve CLI output."},
+            ],
+            "tools": [],
+        },
+        {
+            "name": "tool_schema_repetition",
+            "model": "auto",
+            "messages": [
+                {"role": "system", "content": "Use tools only when needed."},
+                {"role": "user", "content": "Inspect the current test failure."},
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "description": "Read a repository file",
+                        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+                    },
+                }
+            ]
+            * 4,
+        },
+    ]
+
+
 def _metric(before: int, after: int) -> dict[str, Any]:
     reduction = max(0, before - after)
     return {
@@ -132,6 +195,22 @@ def _metric(before: int, after: int) -> dict[str, Any]:
         "after": after,
         "reduction": reduction,
         "reduction_percent": round((reduction / before) * 100, 2) if before else 0.0,
+    }
+
+
+def _latency_summary(values: list[float]) -> dict[str, Any] | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    p95_index = min(len(ordered) - 1, max(0, math.ceil(len(ordered) * 0.95) - 1))
+    return {
+        "sample_count": len(values),
+        "min": round(ordered[0], 2),
+        "median": round(statistics.median(ordered), 2),
+        "mean": round(statistics.mean(ordered), 2),
+        "p95": round(ordered[p95_index], 2),
+        "max": round(ordered[-1], 2),
+        "range": [round(ordered[0], 2), round(ordered[-1], 2)],
     }
 
 
@@ -175,11 +254,7 @@ def _live_warm_samples(runtime_dir: Path, model: str, samples: int) -> dict[str,
     return {
         "status": "measured",
         "sample_count": len(request_times),
-        "latency_ms": {
-            "min": round(min(request_times), 2),
-            "median": round(sorted(request_times)[len(request_times) // 2], 2),
-            "max": round(max(request_times), 2),
-        },
+        "latency_ms": _latency_summary(request_times),
         "errors": errors,
         "label": "warm authenticated LiteLLM request; not a cold-load benchmark",
     }
@@ -253,6 +328,7 @@ def _live_cold_warm_samples(
     ollama_model: str,
     cold_samples: int,
     warm_samples: int,
+    prewarm_samples: int,
     keep_alive: str,
     context_tokens: int | None,
 ) -> dict[str, Any]:
@@ -278,6 +354,8 @@ def _live_cold_warm_samples(
     }
     cold_times: list[float] = []
     warm_times: list[float] = []
+    prewarm_request_times: list[float] = []
+    prewarm_followup_times: list[float] = []
     errors: list[str] = []
     for _ in range(max(1, cold_samples)):
         try:
@@ -304,20 +382,35 @@ def _live_cold_warm_samples(
         except (OSError, ValueError, TimeoutError, urllib.error.URLError) as exc:
             errors.append(type(exc).__name__)
             break
+    for _ in range(max(0, prewarm_samples)):
+        try:
+            _unload_ollama_model(ollama_url, ollama_model)
+            prewarm_request_times.append(
+                _timed_live_request(
+                    litellm_url + "/v1/chat/completions",
+                    headers,
+                    payload,
+                )
+            )
+            prewarm_followup_times.append(
+                _timed_live_request(
+                    litellm_url + "/v1/chat/completions",
+                    headers,
+                    payload,
+                )
+            )
+        except (OSError, ValueError, TimeoutError, urllib.error.URLError) as exc:
+            errors.append(type(exc).__name__)
+            break
 
-    if not cold_times and not warm_times:
+    if not cold_times and not warm_times and not prewarm_request_times:
         return {"status": "failed", "errors": errors}
 
     def summary(values: list[float]) -> dict[str, Any] | None:
         if not values:
             return None
         ordered = sorted(values)
-        return {
-            "sample_count": len(values),
-            "min": round(min(values), 2),
-            "median": round(ordered[len(ordered) // 2], 2),
-            "max": round(max(values), 2),
-        }
+        return _latency_summary(values)
 
     try:
         resident_after = ollama_model in _ollama_loaded_models(ollama_url)
@@ -331,14 +424,19 @@ def _live_cold_warm_samples(
         "keep_alive": keep_alive,
         "cold": summary(cold_times),
         "warm": summary(warm_times),
+        "prewarm_impact": {
+            "status": "measured" if prewarm_followup_times else "not_requested",
+            "prewarm_request": summary(prewarm_request_times),
+            "followup_after_prewarm": summary(prewarm_followup_times),
+            "comparison": "follow-up latency after an explicit prewarm request; compare with cold summary",
+        },
         "resident_after_samples": resident_after,
         "errors": errors,
         "label": "controlled local measurement; cold samples unload only the named Ollama model",
     }
 
 
-def evaluate(args: argparse.Namespace) -> dict[str, Any]:
-    fixture = _fixture()
+def _evaluate_single_fixture(args: argparse.Namespace, fixture: dict[str, Any]) -> dict[str, Any]:
     baseline_messages = fixture["messages"]
     baseline_tools = fixture["tools"]
     baseline_chars = len(_messages_text(baseline_messages))
@@ -396,7 +494,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         },
         "methodology": {
             "sample_count": 1,
-            "fixture": "representative coding-agent context with duplicated tool output, repeated tool schemas, stale scan output, and a preserved decision",
+            "fixture": fixture.get("name", "fixture"),
             "token_estimate": "ceil(characters / 4); estimate only, not a provider tokenizer result",
             "baseline": "same fixture with no adaptive deduplication or compaction",
             "adaptive": "ContextOptimizer plus policy decisions; no provider call in the default run",
@@ -436,6 +534,68 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             ),
         },
     }
+    return result
+
+
+def evaluate(args: argparse.Namespace) -> dict[str, Any]:
+    corpus = _fixture_corpus()
+    sample_count = max(1, args.samples)
+    selected = [corpus[index % len(corpus)] for index in range(sample_count)]
+    runs = [_evaluate_single_fixture(args, fixture) for fixture in selected]
+
+    def aggregate(field: str) -> dict[str, Any]:
+        before = sum(run["context"][field]["before"] for run in runs)
+        after = sum(run["context"][field]["after"] for run in runs)
+        return _metric(before, after)
+
+    result = runs[0]
+    result["run_at_utc"] = datetime.now(timezone.utc).isoformat()
+    result["methodology"] = {
+        **result["methodology"],
+        "sample_count": sample_count,
+        "fixtures": [fixture["name"] for fixture in selected],
+        "aggregate": "sum of deterministic fixture inputs; reductions are estimates where labeled",
+    }
+    result["context"] = {
+        "input_characters": aggregate("input_characters"),
+        "estimated_input_tokens": aggregate("estimated_input_tokens"),
+        "tool_schema_characters": aggregate("tool_schema_characters"),
+        "duplicate_messages_removed": sum(
+            run["context"]["duplicate_messages_removed"] for run in runs
+        ),
+        "duplicate_tool_entries_removed": sum(
+            run["context"]["duplicate_tool_entries_removed"] for run in runs
+        ),
+        "compacted_samples": sum(1 for run in runs if run["context"]["compacted"]),
+        "fixture_breakdown": [
+            {
+                "fixture": run["methodology"]["fixture"],
+                "input_characters": run["context"]["input_characters"],
+                "estimated_input_tokens": run["context"]["estimated_input_tokens"],
+                "tool_schema_characters": run["context"]["tool_schema_characters"],
+                "duplicate_messages_removed": run["context"]["duplicate_messages_removed"],
+                "duplicate_tool_entries_removed": run["context"]["duplicate_tool_entries_removed"],
+                "compacted": run["context"]["compacted"],
+            }
+            for run in runs
+        ],
+    }
+    token_savings = result["context"]["estimated_input_tokens"]["reduction"]
+    result["savings"] = {
+        "estimated_input_tokens_saved": token_savings,
+        "projected_cost_formula": "estimated_input_tokens_saved / 1_000_000 * input_rate_usd_per_million",
+        "projected_cost_usd": (
+            round(token_savings / 1_000_000 * args.input_rate_per_million, 6)
+            if args.input_rate_per_million is not None
+            else None
+        ),
+        "input_rate_usd_per_million": args.input_rate_per_million,
+        "rate_label": (
+            "user-supplied scenario rate; not LiteLLM billing data"
+            if args.input_rate_per_million is not None
+            else "not supplied"
+        ),
+    }
     if args.live_warm_samples:
         result["live"] = _live_warm_samples(
             Path(args.runtime_dir),
@@ -449,6 +609,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             args.live_ollama_model,
             args.live_cold_samples,
             args.live_warm_samples,
+            args.live_prewarm_samples,
             args.live_keep_alive,
             args.live_context_tokens,
         )
@@ -480,12 +641,24 @@ def main() -> int:
     parser.add_argument("--runtime-dir", default=str(root / ".runtime"))
     parser.add_argument("--context-tokens", type=int, default=8192)
     parser.add_argument(
+        "--samples",
+        type=int,
+        default=5,
+        help="number of deterministic fixture samples; fixtures repeat cyclically",
+    )
+    parser.add_argument(
         "--input-rate-per-million",
         type=float,
         default=None,
         help="optional scenario rate in USD per million input tokens; never read from LiteLLM",
     )
     parser.add_argument("--live-warm-samples", type=int, default=0)
+    parser.add_argument(
+        "--live-prewarm-samples",
+        type=int,
+        default=0,
+        help="opt-in unload, prewarm, and follow-up samples for prewarm impact",
+    )
     parser.add_argument("--live-model", default="auto")
     parser.add_argument(
         "--live-cold-samples",

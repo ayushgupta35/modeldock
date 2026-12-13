@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import os
 import platform
 import shutil
+import statistics
 import subprocess
 import sys
 import time
+from math import ceil
 from pathlib import Path
 from typing import Any, Callable
 
@@ -28,11 +31,67 @@ from .http import (
     ollama_pull,
     ollama_show,
     ollama_tags,
+    ollama_unload,
 )
 from .onboarding import HERMES_CONFIG, OPENCODE_CONFIG, configure_clients, run_setup
 from .registry import LiteLLMConfig, ModelRegistry, RouteStore
 from .runtime import RuntimePaths, resolve_runtime_dir
 from .sources import ModelSource, download_hf, hf_resolve_url
+from .terminal import Terminal, compact_bytes
+
+
+_NO_COLOR = False
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args: Any, **kwargs: Any):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+    def error(self, message: str) -> None:
+        suggestion = ""
+        if "unrecognized arguments:" in message:
+            unknown = message.rsplit(":", 1)[-1].strip()
+            candidate = unknown.split()[0] if unknown else ""
+            choices = [
+                "--all",
+                "--cloud",
+                "--dry-run",
+                "--json",
+                "--local",
+                "--no-color",
+                "--yes",
+            ]
+            match = difflib.get_close_matches(candidate, choices, n=1, cutoff=0.55)
+            if match:
+                suggestion = f" did you mean `{match[0]}`?"
+        print(f"modeldock: {message}.{suggestion}", file=sys.stderr)
+        raise SystemExit(2)
+
+
+def _normalize_argv(argv: list[str] | None) -> list[str] | None:
+    if argv is None:
+        argv = sys.argv[1:]
+    aliases = {
+        "-all": "--all",
+        "-cloud": "--cloud",
+        "-json": "--json",
+        "-local": "--local",
+        "-no-color": "--no-color",
+    }
+    normalized: list[str] = []
+    global_flags: list[str] = []
+    for token in argv:
+        if token in {"--no-color", "-no-color"}:
+            global_flags.append("--no-color")
+        elif token == "--json":
+            global_flags.append("--json")
+        else:
+            normalized.append(aliases.get(token, token))
+    for flag in reversed(global_flags):
+        if flag not in normalized:
+            normalized.insert(0, flag)
+    return normalized
 
 
 def _hardware() -> dict[str, Any]:
@@ -57,40 +116,239 @@ def _safe_model_name(source: ModelSource, requested: str | None) -> str:
     return source.value if source.kind == "ollama" else f"hf:{source.value}"
 
 
+def _terminal() -> Terminal:
+    return Terminal(no_color=_NO_COLOR)
+
+
+def _print_human(value: Any) -> None:
+    terminal = _terminal()
+    if isinstance(value, str):
+        print(value)
+        return
+    if not isinstance(value, dict):
+        for item in value:
+            print(item)
+        return
+
+    if "filter" in value and "models" in value:
+        _print_models(value["models"], str(value["filter"]), False)
+        return
+    if "active_route" in value and "services" in value:
+        terminal.heading("ModelDock status")
+        terminal.key_values(
+            [
+                ("Active route", value.get("active_route", "auto")),
+                ("Route pool", ", ".join(value.get("route_pool", [])) or "empty"),
+                ("Registered models", len(value.get("registered_models", []))),
+                ("Runtime", value.get("runtime_dir")),
+            ]
+        )
+        _print_services(value.get("services", {}))
+        return
+    if "checks" in value and "actions" in value and value.get("dry_run"):
+        terminal.heading("ModelDock setup plan")
+        terminal.key_values(
+            [
+                ("Runtime", value.get("runtime_dir")),
+                ("Repository", value.get("repository") or "not found"),
+                ("Blockers", ", ".join(value.get("blockers", [])) or "none"),
+            ]
+        )
+        rows = [
+            [name, terminal.status("ready" if detail.get("ok") else "failed"), detail.get("detail", "")]
+            for name, detail in value.get("checks", {}).items()
+            if isinstance(detail, dict)
+        ]
+        if rows:
+            print()
+            terminal.table(["Check", "Status", "Detail"], rows)
+        terminal.note("Planned actions:")
+        for action in value.get("actions", []):
+            print(f"  - {action}")
+        return
+    if "hardware" in value and "services" in value:
+        terminal.heading("ModelDock doctor")
+        terminal.key_values(
+            [
+                ("Runtime", value.get("runtime_dir")),
+                ("Config", "ready" if value.get("config_exists") else "missing"),
+                ("Platform", value.get("platform")),
+                ("Python", value.get("python")),
+                ("Memory", compact_bytes(value.get("hardware", {}).get("memory_bytes"))),
+                ("Free disk", compact_bytes(value.get("hardware", {}).get("free_disk_bytes"))),
+            ]
+        )
+        _print_services(value.get("services", {}))
+        return
+    if {"active", "pool", "version"} <= value.keys():
+        terminal.heading("Route status")
+        terminal.key_values(
+            [
+                ("Active", value.get("active", "auto")),
+                ("Adaptive pool", ", ".join(value.get("pool", [])) or "empty"),
+            ]
+        )
+        return
+    if "prewarmed" in value and "latency_ms" in value:
+        terminal.heading(f"Prewarm: {value.get('model', 'auto')}")
+        terminal.key_values(
+            [
+                ("Status", terminal.status("ok" if value.get("prewarmed") else "failed")),
+                ("Latency", f"{value.get('latency_ms')} ms"),
+                ("Keep-alive", value.get("keep_alive", "request default")),
+            ]
+        )
+        return
+    if "ok" in value and "latency_ms" in value and "model" in value:
+        terminal.heading(f"Evaluation: {value.get('model')}")
+        terminal.key_values(
+            [
+                ("Status", terminal.status("ok" if value.get("ok") else "failed")),
+                ("Latency", f"{value.get('latency_ms')} ms"),
+                ("Output", value.get("output_preview", "") or "empty"),
+                ("Usage", "available" if value.get("usage_available") else "not returned"),
+            ]
+        )
+        return
+    if "cold" in value and "warm" in value and "model" in value:
+        terminal.heading(f"Benchmark: {value.get('model')}")
+        terminal.key_values(
+            [
+                ("Status", terminal.status(str(value.get("status", "unknown")))),
+                ("Cold samples", (value.get("cold") or {}).get("sample_count", 0)),
+                ("Warm samples", (value.get("warm") or {}).get("sample_count", 0)),
+                ("Model unloaded", value.get("ollama_model") or "not requested"),
+                ("Prewarm impact", value.get("prewarm_impact", {}).get("status", "unknown")),
+            ]
+        )
+        rows = []
+        for phase in ("cold", "warm"):
+            summary = value.get(phase)
+            if summary:
+                rows.append(
+                    [
+                        phase,
+                        summary.get("sample_count"),
+                        f"{summary.get('median_ms')} ms",
+                        f"{summary.get('p95_ms')} ms",
+                        f"{summary.get('mean_ms')} ms",
+                        f"{summary.get('range_ms')[0]}–{summary.get('range_ms')[1]} ms",
+                    ]
+                )
+        if rows:
+            print()
+            terminal.table(["Phase", "N", "Median", "P95", "Mean", "Range"], rows)
+        if value.get("errors"):
+            terminal.note("Errors: " + "; ".join(value["errors"]))
+        return
+    if "setup" in value:
+        terminal.heading("ModelDock setup")
+        terminal.key_values(
+            [
+                ("Status", terminal.status(str(value.get("setup")))),
+                ("Runtime", value.get("runtime_dir")),
+                ("Existing state", "preserved" if value.get("preserved_existing_state") else "unchanged"),
+            ]
+        )
+        if value.get("services"):
+            _print_services(value["services"])
+        return
+    if "catalog" in value and "clients" in value:
+        terminal.heading("Catalog sync")
+        catalog = value["catalog"]
+        terminal.key_values(
+            [
+                ("Source", catalog.get("source")),
+                ("Authenticated", "yes" if catalog.get("authenticated") else "no"),
+                ("Models", catalog.get("model_count", 0)),
+                ("Mode", "dry-run" if value.get("dry_run") else "write"),
+            ]
+        )
+        rows = [
+            [
+                client.get("client", "unknown"),
+                terminal.status(str(client.get("status", "unknown"))),
+                ", ".join(client.get("changed", [])) or "none",
+            ]
+            for client in value.get("clients", [])
+        ]
+        if rows:
+            print()
+            terminal.table(["Client", "Status", "Changed paths"], rows)
+        return
+    if "clients" in value and "dry_run" in value:
+        terminal.heading("Client configuration")
+        terminal.note("No files were written." if value.get("dry_run") else "Only additive changes were applied.")
+        rows = []
+        for client in value.get("clients", []):
+            rows.append(
+                [
+                    client.get("client", "unknown"),
+                    terminal.status(str(client.get("status", "unknown"))),
+                    "yes" if client.get("written") else "no",
+                    ", ".join(client.get("changed", [])) or "none",
+                ]
+            )
+        if rows:
+            terminal.table(["Client", "Status", "Written", "Changed paths"], rows)
+        if value.get("litellm"):
+            litellm = value["litellm"]
+            print()
+            terminal.key_values(
+                [
+                    ("LiteLLM", terminal.status(str(litellm.get("status", "unknown")))),
+                    ("LiteLLM changes", ", ".join(litellm.get("changed", [])) or "none"),
+                ]
+            )
+        return
+    terminal.key_values((key, item) for key, item in value.items())
+
+
+def _print_services(services: Any) -> None:
+    terminal = _terminal()
+    rows = []
+    if isinstance(services, dict):
+        for name, detail in services.items():
+            if isinstance(detail, dict):
+                ready = detail.get("ready")
+                status = "ready" if ready else "failed"
+                rows.append([name, terminal.status(status), detail.get("detail", "")])
+            else:
+                rows.append([name, terminal.status("unknown"), detail])
+    if rows:
+        print()
+        terminal.heading("Services")
+        terminal.table(["Service", "Status", "Detail"], rows)
+
+
 def _print(value: Any, as_json: bool) -> None:
     if as_json:
         print(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
         return
-    if isinstance(value, str):
-        print(value)
-        return
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if isinstance(item, (dict, list)):
-                print(f"{key}: {json.dumps(item, ensure_ascii=False, sort_keys=True)}")
-            else:
-                print(f"{key}: {item}")
-        return
-    for item in value:
-        print(item)
+    _print_human(value)
 
 
 def _print_models(rows: list[dict[str, Any]], filter_name: str, as_json: bool) -> None:
     if as_json:
         _print({"filter": filter_name, "count": len(rows), "models": rows}, True)
         return
-    print(f"Model catalog ({filter_name})")
+    terminal = _terminal()
+    terminal.heading(f"Model catalog · {filter_name}")
     if not rows:
-        print("No models found.")
+        terminal.note("No models found for this filter.")
         return
-    print("ID\tSOURCE\tPROVIDER\tSTATUS")
-    for row in rows:
-        print(
-            "\t".join(
-                str(row.get(key, "unknown"))
-                for key in ("id", "source", "provider", "status")
-            )
-        )
+    terminal.table(
+        ["Model", "Source", "Provider", "Status"],
+        [
+            [
+                row.get("id", "unknown"),
+                row.get("source", "unknown"),
+                row.get("provider", "unknown"),
+                terminal.status(str(row.get("status", "unknown"))),
+            ]
+            for row in rows
+        ],
+    )
 
 
 def _cmd_models(
@@ -153,8 +411,16 @@ def _model_test(
     model: str,
     prompt: str,
     timeout: float,
+    keep_alive: str | None = None,
 ) -> dict[str, Any]:
-    response, latency_ms = chat(endpoints, paths, model, prompt, timeout=timeout)
+    response, latency_ms = chat(
+        endpoints,
+        paths,
+        model,
+        prompt,
+        timeout=timeout,
+        keep_alive=keep_alive,
+    )
     choices = response.get("choices", [])
     if not choices:
         raise ModelDockError("LiteLLM returned no choices")
@@ -359,9 +625,89 @@ def _cmd_route(args: argparse.Namespace, paths: RuntimePaths, endpoints: Service
     return 0
 
 
+def _latency_summary(values: list[float]) -> dict[str, Any] | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    p95_index = min(len(ordered) - 1, max(0, ceil(len(ordered) * 0.95) - 1))
+    return {
+        "sample_count": len(values),
+        "min_ms": round(ordered[0], 2),
+        "median_ms": round(statistics.median(ordered), 2),
+        "mean_ms": round(statistics.mean(ordered), 2),
+        "p95_ms": round(ordered[p95_index], 2),
+        "max_ms": round(ordered[-1], 2),
+        "range_ms": [round(ordered[0], 2), round(ordered[-1], 2)],
+    }
+
+
+def _live_eval_benchmark(
+    args: argparse.Namespace,
+    paths: RuntimePaths,
+    endpoints: ServiceEndpoints,
+) -> dict[str, Any]:
+    warm_samples = args.warm_samples if args.warm_samples is not None else args.samples
+    cold_samples = max(0, args.cold_samples)
+    if cold_samples and not args.ollama_model:
+        raise ModelDockError(
+            "--ollama-model is required with --cold-samples so only a named local model is unloaded"
+        )
+    cold: list[float] = []
+    warm: list[float] = []
+    errors: list[str] = []
+    for _ in range(cold_samples):
+        try:
+            ollama_unload(endpoints, args.ollama_model)
+            cold.append(
+                _model_test(
+                    paths,
+                    endpoints,
+                    args.model,
+                    args.prompt,
+                    args.timeout,
+                    args.keep_alive,
+                )["latency_ms"]
+            )
+        except ModelDockError as exc:
+            errors.append(str(exc))
+            break
+    for _ in range(max(0, warm_samples)):
+        try:
+            warm.append(
+                _model_test(
+                    paths,
+                    endpoints,
+                    args.model,
+                    args.prompt,
+                    args.timeout,
+                    args.keep_alive,
+                )["latency_ms"]
+            )
+        except ModelDockError as exc:
+            errors.append(str(exc))
+            break
+    return {
+        "status": "measured" if cold or warm else "failed",
+        "model": args.model,
+        "cold": _latency_summary(cold),
+        "warm": _latency_summary(warm),
+        "keep_alive": args.keep_alive,
+        "ollama_model": args.ollama_model or None,
+        "prewarm_impact": {
+            "status": "not_measured",
+            "reason": "Use `modeldock prewarm` separately; benchmark does not add an extra model load.",
+        },
+        "errors": errors,
+        "label": "local authenticated LiteLLM requests; cold samples unload only the named Ollama model",
+    }
+
+
 def _cmd_eval(args: argparse.Namespace, paths: RuntimePaths, endpoints: ServiceEndpoints, registry: ModelRegistry, as_json: bool) -> int:
     record = _require_record(registry, args.model)
-    result = _model_test(paths, endpoints, args.model, args.prompt, args.timeout)
+    if args.samples > 1 or args.cold_samples or args.warm_samples is not None:
+        result = _live_eval_benchmark(args, paths, endpoints)
+    else:
+        result = _model_test(paths, endpoints, args.model, args.prompt, args.timeout)
     result.update(
         {
             "hardware": _hardware(),
@@ -385,7 +731,12 @@ def _cmd_prewarm(args: argparse.Namespace, paths: RuntimePaths, endpoints: Servi
         timeout=args.timeout,
         keep_alive=args.keep_alive,
     )
-    result = {"model": model, "latency_ms": latency_ms, "prewarmed": bool(response.get("choices"))}
+    result = {
+        "model": model,
+        "latency_ms": latency_ms,
+        "keep_alive": args.keep_alive,
+        "prewarmed": bool(response.get("choices")),
+    }
     _print(result, as_json)
     return 0
 
@@ -454,12 +805,22 @@ def _cmd_config_client(
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="modeldock", description="Install, test, route, and prewarm local or optional cloud models.")
+    parser = _ArgumentParser(
+        prog="modeldock",
+        description="Install, test, route, and prewarm local or optional cloud models.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
     parser.add_argument("--runtime-dir", help="runtime state directory (default: existing .runtime or ~/.modeldock)")
     parser.add_argument("--ollama-url", help="Ollama base URL")
     parser.add_argument("--litellm-url", help="LiteLLM base URL")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--no-color", action="store_true", help="disable colors and status glyphs")
+    sub = parser.add_subparsers(
+        dest="command",
+        required=True,
+        parser_class=_ArgumentParser,
+    )
     setup = sub.add_parser("setup", help="plan or run the full local stack onboarding")
     setup.add_argument("--dry-run", action="store_true", help="show checks and planned changes without modifying anything")
     setup.add_argument("--yes", action="store_true", help="run noninteractively and approve setup changes")
@@ -509,6 +870,11 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument("model")
     evaluate.add_argument("--prompt", default="Reply with exactly: OK")
     evaluate.add_argument("--timeout", type=float, default=120)
+    evaluate.add_argument("--samples", type=int, default=1, help="number of warm samples (default: 1)")
+    evaluate.add_argument("--cold-samples", type=int, default=0, help="controlled cold samples; requires --ollama-model")
+    evaluate.add_argument("--warm-samples", type=int, help="override the warm sample count")
+    evaluate.add_argument("--ollama-model", default="", help="exact local Ollama tag to unload for cold samples")
+    evaluate.add_argument("--keep-alive", default="30m", help="keep-alive label recorded with the benchmark")
     prewarm = sub.add_parser("prewarm", help="warm a model through the LiteLLM gateway")
     prewarm.add_argument("model", nargs="?")
     prewarm.add_argument("--keep-alive", default=os.environ.get("LITELLM_PREWARM_KEEP_ALIVE", "30m"))
@@ -572,7 +938,9 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_argv(argv))
+    global _NO_COLOR
+    _NO_COLOR = bool(args.no_color)
     paths = RuntimePaths(resolve_runtime_dir(args.runtime_dir))
     endpoints = ServiceEndpoints(
         args.ollama_url.rstrip("/") if args.ollama_url else ServiceEndpoints.from_env().ollama,
