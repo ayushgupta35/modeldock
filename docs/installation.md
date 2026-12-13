@@ -124,8 +124,9 @@ modeldock setup --client all --yes
 
 Client setup is separate from full-stack setup, so an existing healthy stack
 does not need to be reinstalled just to update client configuration. The
-`all` flow configures OpenCode and Hermes by atomic additive merges, reports
-manual-only Claude Code and Cline instructions, and applies the LiteLLM
+`all` flow configures OpenCode and Hermes by atomic additive merges, configures
+Claude Code through its supported settings/helper path, reports Cline's
+SecretStorage handoff, and applies the LiteLLM
 extension without replacing an existing LiteLLM installation or config.
 
 ## Additive client and LiteLLM configuration
@@ -142,9 +143,9 @@ Apply the safe merge:
 modeldock config --all
 ```
 
-`config --all` does not require every component to be file-editable. It writes
-safe OpenCode/Hermes changes, reports Claude Code and Cline as `MANUAL` with
-their exact environment/UI steps, and reports a missing or conflicting
+`config --all` does not require every component to be fully file-editable. It
+writes safe OpenCode/Hermes changes, configures Claude Code additively, reports
+Cline as `MANUAL` for its secret-store step with exact UI instructions, and reports a missing or conflicting
 LiteLLM config as `BLOCKED` with a setup or `--config PATH` remediation rather
 than raising a raw exception.
 
@@ -159,9 +160,8 @@ settings, credentials, skills, MCPs, and unknown fields remain in place.
 Writes are atomic and retain a `.bak` backup; changed paths are reported and
 secret values are never printed.
 
-Claude Code and Cline are intentionally manual-only: Claude Code has no
-supported persistent provider catalog, and Cline stores settings in VS Code
-secret storage. The commands return actionable setup steps without editing
-those stores or destroying existing skills, MCPs, tools, providers, or
-credentials. See [hermes.md](hermes.md), [claude-code.md](claude-code.md),
-and [cline.md](cline.md) for client-specific details.
+Claude Code has no separate persistent provider catalog, but its supported
+settings/env/helper path is automated. Cline's non-secret handoff is automated;
+its API key remains in VS Code SecretStorage. See
+[hermes.md](hermes.md), [claude-code.md](claude-code.md), and
+[cline.md](cline.md) for client-specific details.

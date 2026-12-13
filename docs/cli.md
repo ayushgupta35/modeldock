@@ -40,9 +40,9 @@ modeldock config --all --config ~/.config/litellm/config.yaml
 `config --all` is additive and reports each component as `ADDED`, `REUSED`,
 `MANUAL`, or `BLOCKED`. Missing LiteLLM config does not prevent safe OpenCode
 or Hermes merges; the summary explains the missing path and suggests
-`modeldock setup --dry-run` or an explicit `--config PATH`. Claude Code and
-Cline remain manual-only because their settings are environment- or secret
-store-backed, and the summary includes the exact setup steps.
+`modeldock setup --dry-run` or an explicit `--config PATH`. Claude Code is
+configured through its supported settings/helper path, while Cline reports the
+remaining SecretStorage step with exact setup instructions.
 
 ## Diagnostics
 
@@ -122,9 +122,9 @@ Without a component restriction, setup reuses existing runtime state and
 delegates service installation to the repository's existing installer. Client configuration is additive:
 OpenCode and Hermes are written with atomic backups, existing unknown keys,
 skills, MCPs, tools, providers, and credentials are preserved, and repeated
-runs are idempotent. Claude Code is environment-only and Cline uses VS Code
-secret storage, so those commands make no unsafe file edits and print manual
-steps instead of claiming success.
+runs are idempotent. Claude Code receives an additive supported settings/env
+configuration with a runtime key helper. Cline receives a non-secret handoff;
+its API key still requires one-time entry in VS Code SecretStorage.
 
 `config litellm` is also additive. It registers the adaptive pre-call hook and
 a namespaced `modeldock-auto` alias only when the existing `auto` deployment
@@ -178,9 +178,10 @@ default, and reports changed paths. Repeated syncs are idempotent. A
 non-object entry or conflicting required provider shape fails instead of being
 overwritten. `--dry-run` performs discovery and validation but writes nothing.
 
-Claude Code and Cline are included in `--client all` as explicit manual
-results: Claude Code uses environment routing and Cline stores settings in
-VS Code secret storage. Sync does not scrape or rewrite either secret store.
+Claude Code and Cline are included in `--client all` with explicit results:
+Claude Code is configured through its supported settings/helper path, while
+Cline reports the remaining SecretStorage action. Sync does not scrape or
+rewrite Cline's secret store.
 The LiteLLM key authenticates catalog discovery; it is not copied into client
 files and is never printed.
 

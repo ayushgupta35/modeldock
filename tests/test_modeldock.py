@@ -19,6 +19,7 @@ from modeldock.registry import LiteLLMConfig, ModelRegistry, RouteStore  # noqa:
 from modeldock.runtime import RuntimePaths, discover_runtime, resolve_runtime_paths  # noqa: E402
 from modeldock.sources import ModelSource, hf_resolve_url, resource_fit  # noqa: E402
 from modeldock.terminal import Terminal  # noqa: E402
+from modeldock.onboarding import configure_claude, configure_cline  # noqa: E402
 
 
 class ModelDockUnitTests(unittest.TestCase):
@@ -244,7 +245,8 @@ class ModelDockUnitTests(unittest.TestCase):
         ), patch("modeldock.onboarding._available", return_value=False):
             plan = setup_plan(self.paths)
         self.assertIn("components", plan)
-        self.assertEqual(plan["components"]["claude"]["status"], "manual-only")
+        self.assertEqual(plan["components"]["claude"]["status"], "configure")
+        self.assertEqual(plan["components"]["cline"]["status"], "manual")
         self.assertEqual(plan["components"]["litellm_auth"]["redacted"], True)
         self.assertFalse(self.paths.env_file.exists())
 
@@ -658,8 +660,79 @@ model_list:
         payload = json.loads(output.getvalue())
         by_client = {item["client"]: item for item in payload["clients"]}
         self.assertEqual(by_client["opencode"]["status"], "added")
-        self.assertEqual(by_client["claude"]["status"], "manual")
+        self.assertEqual(by_client["claude"]["status"], "blocked")
         self.assertEqual(payload["litellm"]["status"], "blocked")
+
+    def test_claude_configuration_uses_supported_settings_and_key_helper(self):
+        home = self.paths.root / "home"
+        runtime = self.paths.root / "runtime"
+        runtime.mkdir()
+        (runtime / ".env").write_text("LITELLM_MASTER_KEY=fixture-secret\n", encoding="utf-8")
+        settings = home / ".claude" / "settings.json"
+        with patch("modeldock.onboarding.Path.home", return_value=home), patch(
+            "modeldock.onboarding.CLAUDE_SETTINGS", settings
+        ):
+            result = configure_claude(RuntimePaths(runtime))
+            second = configure_claude(RuntimePaths(runtime))
+        self.assertEqual(result["status"], "configured")
+        rendered = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual(rendered["env"]["ANTHROPIC_BASE_URL"], "http://localhost:4000")
+        self.assertEqual(rendered["env"]["ANTHROPIC_MODEL"], "auto")
+        helper = Path(rendered["apiKeyHelper"])
+        self.assertTrue(helper.is_file())
+        self.assertNotIn("fixture-secret", settings.read_text(encoding="utf-8"))
+        helper_result = __import__("subprocess").run(
+            [str(helper)], capture_output=True, text=True, check=True
+        )
+        self.assertEqual(helper_result.stdout.strip(), "fixture-secret")
+        self.assertEqual(second["status"], "configured")
+        self.assertEqual(second["changed"], [])
+
+    def test_claude_configuration_blocks_conflicts_until_yes(self):
+        home = self.paths.root / "home"
+        runtime = self.paths.root / "runtime"
+        runtime.mkdir()
+        (runtime / ".env").write_text("LITELLM_MASTER_KEY=fixture-secret\n", encoding="utf-8")
+        settings = home / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(
+            json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://other.example"}}),
+            encoding="utf-8",
+        )
+        with patch("modeldock.onboarding.Path.home", return_value=home):
+            blocked = configure_claude(RuntimePaths(runtime), settings_path=settings)
+            applied = configure_claude(RuntimePaths(runtime), settings_path=settings, yes=True)
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertIn("env.ANTHROPIC_BASE_URL", blocked["conflicts"])
+        self.assertEqual(applied["status"], "configured")
+        self.assertTrue(settings.with_name("settings.json.bak").exists())
+
+    def test_cline_configuration_writes_non_secret_handoff_and_keeps_secret_manual(self):
+        home = self.paths.root / "home"
+        extension = home / ".vscode" / "extensions" / "saoudrizwan.claude-dev-4.1.28"
+        extension.mkdir(parents=True)
+        (extension / "package.json").write_text(
+            json.dumps(
+                {
+                    "name": "claude-dev",
+                    "version": "4.1.28",
+                    "contributes": {"configuration": {"properties": {}}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        runtime = self.paths.root / "runtime"
+        runtime.mkdir()
+        (runtime / ".env").write_text("LITELLM_MASTER_KEY=fixture-secret\n", encoding="utf-8")
+        with patch("modeldock.onboarding.Path.home", return_value=home):
+            result = configure_cline(RuntimePaths(runtime))
+        handoff = Path(result["path"])
+        self.assertEqual(result["status"], "manual")
+        self.assertTrue(handoff.is_file())
+        content = handoff.read_text(encoding="utf-8")
+        self.assertNotIn("fixture-secret", content)
+        self.assertFalse(result["secret_written"])
+        self.assertEqual(json.loads(content)["model"], "auto")
 
     def test_json_output_is_pure_and_no_color_is_respected(self):
         with patch("modeldock.cli.ollama_tags", return_value=[{"name": "local"}]):

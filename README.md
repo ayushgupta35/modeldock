@@ -68,9 +68,9 @@ The current truthful install path is a Python virtual environment. There is no
 published Homebrew tap yet, so `brew install modeldock` is not claimed to work.
 Setup reuses existing Ollama, LiteLLM, PostgreSQL, credentials, launchd
 services, providers, callbacks, routers, databases, and client settings.
-OpenCode and Hermes are merged additively with backups; Claude Code and Cline
-receive honest manual instructions where their settings are environment- or
-secret-store-backed.
+OpenCode and Hermes are merged additively with backups. Claude Code receives an
+additive `~/.claude/settings.json` env/helper configuration; Cline receives a
+non-secret handoff and an explicit one-time VS Code SecretStorage step.
 
 Installed commands also work outside the checkout: ModelDock discovers the
 active managed LiteLLM runtime from explicit paths, environment variables,
@@ -172,8 +172,8 @@ modeldock eval auto \
 |---|---|---|
 | OpenCode | `modeldock config opencode` | Atomic JSON merge; preserves providers and unknown fields |
 | Hermes | `modeldock config hermes` | Atomic YAML merge; preserves skills, MCPs, tools, plugins, and providers |
-| Claude Code | `modeldock config claude` | Manual environment steps; no unsupported persistent catalog write |
-| Cline | `modeldock config cline` | Manual VS Code setup; no secret-storage scraping or overwrite |
+| Claude Code | `modeldock config claude` | Additive settings/env helper; preserves unrelated settings |
+| Cline | `modeldock config cline` | Non-secret handoff is written; API key entry remains in VS Code SecretStorage |
 
 ## Privacy and safety
 

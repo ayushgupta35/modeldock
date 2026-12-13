@@ -1000,6 +1000,7 @@ def _cmd_auth_status(
 def _cmd_config_client(
     args: argparse.Namespace,
     paths: RuntimePaths,
+    endpoints: ServiceEndpoints,
     as_json: bool,
 ) -> int:
     client = getattr(args, "client_name", None) or getattr(args, "config_name", None)
@@ -1054,6 +1055,7 @@ def _cmd_config_client(
         try:
             configured = configure_clients(
                 [selected_client],
+                paths=paths,
                 dry_run=args.dry_run,
                 opencode_path=Path(args.path).expanduser()
                 if selected_client == "opencode" and getattr(args, "path", None)
@@ -1069,6 +1071,25 @@ def _cmd_config_client(
                     if selected_client == "hermes" and getattr(args, "hermes_path", None)
                     else None
                 ),
+                claude_path=Path(args.path).expanduser()
+                if selected_client == "claude" and getattr(args, "path", None)
+                else None,
+                key_env=(
+                    getattr(args, "key_env", None)
+                    or getattr(args, "api_key_env", None)
+                    or endpoints.api_key_env
+                ),
+                key_file=(
+                    Path(args.key_file).expanduser()
+                    if getattr(args, "key_file", None)
+                    else (
+                        Path(args.api_key_file).expanduser()
+                        if getattr(args, "api_key_file", None)
+                        else endpoints.api_key_file
+                    )
+                ),
+                yes=bool(getattr(args, "yes", False)),
+                open_settings=bool(getattr(args, "open_settings", False)),
             )
             results.extend(configured["clients"])
         except ModelDockError as exc:
@@ -1241,20 +1262,28 @@ def _parser() -> argparse.ArgumentParser:
         "opencode": "configure OpenCode for the local LiteLLM gateway",
         "hermes": "configure Hermes for the local LiteLLM gateway",
         "claude": "show safe Claude Code environment setup steps",
-        "cline": "show safe Cline UI setup steps",
+        "cline": "configure non-secret Cline handoff and show the one-time SecretStorage step",
         "litellm": "add ModelDock's hook and alias without replacing LiteLLM settings",
     }.items():
         client_parser = configure_sub.add_parser(client_name, help=help_text)
         client_parser.add_argument("--path", help="client config path (OpenCode JSON or Hermes YAML)")
         client_parser.add_argument("--dry-run", action="store_true", help="show changes without writing the file")
+        client_parser.add_argument("--yes", action="store_true", help="approve replacing conflicting target settings")
+        client_parser.add_argument("--open", dest="open_settings", action="store_true", help="open Cline settings after writing its handoff")
+        client_parser.add_argument("--key-env", help="key environment variable name for Claude/Cline")
+        client_parser.add_argument("--key-file", help="read the key from this local file")
         if client_name == "litellm":
             client_parser.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
             client_parser.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
-    all_clients = configure_sub.add_parser("all", help="configure OpenCode and Hermes; show manual steps for Claude Code and Cline")
+    all_clients = configure_sub.add_parser("all", help="configure supported clients additively; show the Cline SecretStorage step")
     all_clients.add_argument("--opencode-path", help="OpenCode JSON path")
     all_clients.add_argument("--hermes-path", help="Hermes YAML path")
     all_clients.add_argument("--litellm-path", help="LiteLLM YAML path")
     all_clients.add_argument("--dry-run", action="store_true", help="show changes without writing files")
+    all_clients.add_argument("--yes", action="store_true", help="approve replacing conflicting target settings")
+    all_clients.add_argument("--open", dest="open_settings", action="store_true", help="open Cline settings after writing its handoff")
+    all_clients.add_argument("--key-env", help="key environment variable name for Claude/Cline")
+    all_clients.add_argument("--key-file", help="read the key from this local file")
     config = sub.add_parser("config", help="friendly aliases for client configuration")
     config.add_argument("--all", dest="configure_all", action="store_true", help="configure all supported clients")
     config.add_argument("--opencode-path", help="OpenCode JSON path when using --all")
@@ -1262,16 +1291,24 @@ def _parser() -> argparse.ArgumentParser:
     config.add_argument("--litellm-path", help="LiteLLM YAML path when using --all")
     config.add_argument("--config", dest="config_path", default=argparse.SUPPRESS, help="explicit LiteLLM YAML path")
     config.add_argument("--dry-run", action="store_true", help="show changes without writing files")
+    config.add_argument("--yes", action="store_true", help="approve replacing conflicting target settings")
+    config.add_argument("--open", dest="open_settings", action="store_true", help="open Cline settings after writing its handoff")
+    config.add_argument("--key-env", help="key environment variable name for Claude/Cline")
+    config.add_argument("--key-file", help="read the key from this local file")
     config_sub = config.add_subparsers(dest="config_name", required=False)
     for client_name, help_text in {
         "opencode": "configure OpenCode for the local LiteLLM gateway",
         "hermes": "configure Hermes for the local LiteLLM gateway",
-        "claude": "show safe Claude Code environment setup steps",
-        "cline": "show safe Cline UI setup steps",
+        "claude": "configure Claude Code through user settings and a safe key helper",
+        "cline": "configure non-secret Cline handoff and show the one-time SecretStorage step",
     }.items():
         client_parser = config_sub.add_parser(client_name, help=help_text)
         client_parser.add_argument("--path", help="client config path (OpenCode JSON or Hermes YAML)")
         client_parser.add_argument("--dry-run", action="store_true", help="show changes without writing the file")
+        client_parser.add_argument("--yes", action="store_true", help="approve replacing conflicting target settings")
+        client_parser.add_argument("--open", dest="open_settings", action="store_true", help="open Cline settings after writing its handoff")
+        client_parser.add_argument("--key-env", help="key environment variable name for Claude/Cline")
+        client_parser.add_argument("--key-file", help="read the key from this local file")
     litellm_alias = config_sub.add_parser("litellm", help="add ModelDock's hook and alias without replacing LiteLLM settings")
     litellm_alias.add_argument("--path", help="LiteLLM YAML path (default: runtime config)")
     litellm_alias.add_argument("--config", dest="config_path", default=argparse.SUPPRESS, help="explicit LiteLLM YAML path")
@@ -1359,11 +1396,11 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_prewarm(args, paths, endpoints, registry, routes, output_json)
         if args.command == "client":
             if args.client_command == "configure":
-                return _cmd_config_client(args, paths, output_json)
+                return _cmd_config_client(args, paths, endpoints, output_json)
         if args.command == "config":
             if not args.configure_all and not args.config_name:
                 parser.error("config requires a client name or --all")
-            return _cmd_config_client(args, paths, output_json)
+            return _cmd_config_client(args, paths, endpoints, output_json)
         if args.command == "catalog":
             if args.catalog_command == "sync":
                 return _cmd_catalog_sync(args, paths, endpoints, output_json)

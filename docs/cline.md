@@ -6,14 +6,17 @@ Start the local router with:
 ~/modeldock/scripts/install.sh
 ```
 
-`modeldock config cline` prints the same manual steps without editing VS Code
-secret storage:
+`modeldock config cline` detects the installed extension and writes a
+non-secret handoff under the ModelDock runtime. It does not scrape or rewrite
+VS Code SecretStorage:
 
 ```bash
-modeldock config cline
+modeldock config cline --dry-run
+modeldock config cline --open
 ```
 
-In Cline's provider settings, enter these four values:
+Complete the one-time secret-store step in the opened Cline settings surface
+with these values:
 
 | Cline field | Value |
 |---|---|
@@ -23,7 +26,9 @@ In Cline's provider settings, enter these four values:
 | Model ID | `auto` |
 
 Do not paste the key into this repository, a shell history, or a public issue.
-This guide intentionally does not automate Cline's secret storage. To expose
+ModelDock automates the provider/base URL/model handoff where the installed
+extension supports it, but the API key remains manual because Cline's current
+extension exposes no supported CLI SecretStorage API. To expose
 the registered choices in Cline's model picker, add these model IDs in the
 LiteLLM/OpenAI-compatible provider settings:
 

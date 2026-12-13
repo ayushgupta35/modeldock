@@ -4,6 +4,8 @@ import copy
 import json
 import os
 import platform
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,6 +25,9 @@ OPENCODE_CONFIG = Path.home() / ".config" / "opencode" / "opencode.json"
 HERMES_CONFIG = Path.home() / ".hermes" / "config.yaml"
 OPENCODE_API = "http://localhost:4000/v1"
 HERMES_API = "http://localhost:4000/v1"
+CLAUDE_SETTINGS = Path.home() / ".claude" / "settings.json"
+CLINE_EXTENSION_ID = "saoudrizwan.claude-dev"
+CLINE_SETTINGS_URI = "vscode://command/cline.settingsButtonClicked"
 
 
 def repository_root() -> Path | None:
@@ -225,13 +230,13 @@ def setup_plan(
             "manual": False,
         },
         "claude": {
-            "status": "manual-only",
-            "detail": "environment routing; no safe persistent catalog",
-            "manual": True,
+            "status": "configure",
+            "detail": "user-scoped ~/.claude/settings.json env plus apiKeyHelper",
+            "manual": False,
         },
         "cline": {
-            "status": "manual-only",
-            "detail": "VS Code secret storage; no safe file edit",
+            "status": "manual",
+            "detail": "non-secret handoff is additive; API key remains in VS Code SecretStorage",
             "manual": True,
         },
     }
@@ -491,6 +496,308 @@ def configure_hermes(
     }
 
 
+def _validate_key_env(name: str) -> str:
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise ModelDockError(f"invalid key environment variable name: {name}")
+    return name
+
+
+def _write_text(path: Path, content: str, *, mode: int = 0o700) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    backup_once(path)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
+    ) as handle:
+        handle.write(content)
+        temporary = Path(handle.name)
+    os.chmod(temporary, mode)
+    os.replace(temporary, path)
+
+
+def _claude_key_helper(
+    path: Path,
+    *,
+    runtime_env: Path,
+    key_env: str,
+    key_file: Path | None,
+) -> None:
+    env_literal = shlex.quote(key_env)
+    runtime_literal = shlex.quote(str(runtime_env))
+    file_literal = shlex.quote(str(key_file)) if key_file else "''"
+    content = f"""#!/usr/bin/env bash
+set -euo pipefail
+KEY_ENV={env_literal}
+RUNTIME_ENV={runtime_literal}
+KEY_FILE={file_literal}
+
+read_runtime_key() {{
+  [[ -r "$RUNTIME_ENV" ]] || return 1
+  awk -v key="$KEY_ENV" '
+    $0 ~ "^" key "=" {{
+      sub("^[^=]+=", "", $0)
+      gsub(/^["'"'"']|["'"'"']$/, "", $0)
+      print $0
+      exit
+    }}
+  ' "$RUNTIME_ENV"
+}}
+
+if [[ -n "${{!KEY_ENV:-}}" ]]; then
+  printf '%s\\n' "${{!KEY_ENV}}"
+  exit 0
+fi
+
+if [[ -n "$KEY_FILE" && -r "$KEY_FILE" ]]; then
+  tr -d '\\r\\n' < "$KEY_FILE"
+  printf '\\n'
+  exit 0
+fi
+
+if value="$(read_runtime_key)" && [[ -n "$value" ]]; then
+  printf '%s\\n' "$value"
+  exit 0
+fi
+
+echo "ModelDock Claude credential is unavailable; set $KEY_ENV or provide the configured key file" >&2
+exit 1
+"""
+    _write_text(path, content)
+
+
+def _claude_settings_conflicts(
+    settings: dict[str, Any],
+    *,
+    key_helper: Path,
+) -> list[str]:
+    conflicts: list[str] = []
+    env = settings.get("env")
+    if env is not None and not isinstance(env, dict):
+        return ["env"]
+    expected_env = {
+        "ANTHROPIC_BASE_URL": "http://localhost:4000",
+        "ANTHROPIC_MODEL": "auto",
+    }
+    if isinstance(env, dict):
+        for key, expected in expected_env.items():
+            if key in env and env[key] != expected:
+                conflicts.append(f"env.{key}")
+        for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+            if key in env and env[key]:
+                conflicts.append(f"env.{key}")
+    existing_helper = settings.get("apiKeyHelper")
+    if existing_helper and Path(str(existing_helper)).expanduser() != key_helper:
+        conflicts.append("apiKeyHelper")
+    return conflicts
+
+
+def configure_claude(
+    paths: RuntimePaths,
+    *,
+    settings_path: Path | None = None,
+    dry_run: bool = False,
+    yes: bool = False,
+    key_env: str | None = None,
+    key_file: Path | None = None,
+) -> dict[str, Any]:
+    if key_file is not None:
+        key_file = key_file.expanduser().resolve()
+    if key_env is not None:
+        key_env = _validate_key_env(key_env)
+    credential = credential_metadata(
+        paths,
+        api_key_env=key_env,
+        api_key_file=str(key_file) if key_file else None,
+    )
+    key_env = str(credential.get("name") or key_env or "LITELLM_MASTER_KEY")
+    target = (settings_path or CLAUDE_SETTINGS).expanduser()
+    helper = paths.state / "clients" / "claude-api-key.sh"
+    if target.exists():
+        try:
+            before = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise ModelDockError(f"Claude Code settings are not valid JSON: {target}") from exc
+        if not isinstance(before, dict):
+            raise ModelDockError("Claude Code settings root must be an object")
+    else:
+        before = {}
+    conflicts = _claude_settings_conflicts(before, key_helper=helper)
+    if conflicts and not yes:
+        return {
+            "client": "claude",
+            "status": "blocked",
+            "written": False,
+            "changed": [],
+            "path": str(target),
+            "reason": "Claude Code already has conflicting ModelDock target settings: " + ", ".join(conflicts),
+            "remediation": "review the existing values, then rerun with --yes to replace only those target keys",
+            "conflicts": conflicts,
+            "credential": credential,
+        }
+    if not credential.get("configured"):
+        return {
+            "client": "claude",
+            "status": "blocked",
+            "written": False,
+            "changed": [],
+            "path": str(target),
+            "reason": "no usable LiteLLM key was found for Claude Code's apiKeyHelper",
+            "remediation": "provide --key-env NAME or --key-file PATH, or configure the existing runtime key first",
+            "credential": credential,
+        }
+    after = copy.deepcopy(before)
+    env = after.setdefault("env", {})
+    if not isinstance(env, dict):
+        raise ModelDockError("Claude Code settings env must be an object")
+    env.update(
+        {
+            "ANTHROPIC_BASE_URL": "http://localhost:4000",
+            "ANTHROPIC_MODEL": "auto",
+        }
+    )
+    after["apiKeyHelper"] = str(helper)
+    changed = _changed_paths(before, after)
+    if not dry_run:
+        _claude_key_helper(
+            helper,
+            runtime_env=paths.env_file,
+            key_env=key_env,
+            key_file=key_file,
+        )
+        _write_json(target, after)
+        try:
+            validated = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ModelDockError("Claude Code settings validation failed after writing") from exc
+        if (
+            not isinstance(validated, dict)
+            or validated.get("env", {}).get("ANTHROPIC_BASE_URL") != "http://localhost:4000"
+            or validated.get("env", {}).get("ANTHROPIC_MODEL") != "auto"
+            or validated.get("apiKeyHelper") != str(helper)
+        ):
+            raise ModelDockError("Claude Code settings validation failed after writing")
+    return {
+        "client": "claude",
+        "status": "configured",
+        "written": not dry_run,
+        "changed": changed,
+        "path": str(target),
+        "helper": str(helper),
+        "provider": "LiteLLM Anthropic-compatible gateway",
+        "model": "auto",
+        "credential": credential,
+        "preserved_unrelated_config": True,
+        "rollback": f"restore {target}.bak if needed",
+    }
+
+
+def _cline_extension() -> dict[str, Any] | None:
+    candidates: list[Path] = []
+    for root in (
+        Path.home() / ".vscode" / "extensions",
+        Path.home() / ".cursor" / "extensions",
+        Path.home() / "Library" / "Application Support" / "Code" / "User" / "extensions",
+    ):
+        candidates.extend(root.glob(f"{CLINE_EXTENSION_ID}-*/package.json"))
+    for package in sorted(candidates, reverse=True):
+        try:
+            metadata = json.loads(package.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        contributes = metadata.get("contributes", {})
+        configuration = contributes.get("configuration", {}) if isinstance(contributes, dict) else {}
+        properties = configuration.get("properties", {}) if isinstance(configuration, dict) else {}
+        return {
+            "id": CLINE_EXTENSION_ID,
+            "version": metadata.get("version", "unknown"),
+            "path": str(package.parent),
+            "file_backed_properties": sorted(properties) if isinstance(properties, dict) else [],
+            "settings_supported": bool(properties),
+        }
+    return None
+
+
+def configure_cline(
+    paths: RuntimePaths,
+    *,
+    dry_run: bool = False,
+    open_settings: bool = False,
+    key_env: str | None = None,
+    key_file: Path | None = None,
+) -> dict[str, Any]:
+    if key_file is not None:
+        key_file = key_file.expanduser().resolve()
+    if key_env is not None:
+        key_env = _validate_key_env(key_env)
+    credential = credential_metadata(
+        paths,
+        api_key_env=key_env,
+        api_key_file=str(key_file) if key_file else None,
+    )
+    key_env = str(credential.get("name") or key_env or "LITELLM_MASTER_KEY")
+    extension = _cline_extension()
+    handoff = paths.state / "clients" / "cline.json"
+    payload = {
+        "version": 1,
+        "client": "cline",
+        "extension": extension,
+        "provider": "openai-compatible",
+        "base_url": HERMES_API,
+        "model": "auto",
+        "api_key_source": {
+            "env": key_env,
+            **({"file": str(key_file)} if key_file else {}),
+        },
+        "secret_written": False,
+        "manual_settings_uri": CLINE_SETTINGS_URI,
+    }
+    before = None
+    if handoff.exists():
+        try:
+            before = json.loads(handoff.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise ModelDockError(f"ModelDock Cline handoff is not valid JSON: {handoff}") from exc
+    changed = _changed_paths(before or {}, payload)
+    if not dry_run:
+        atomic = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        _write_text(handoff, atomic, mode=0o600)
+        if open_settings:
+            subprocess.run(["open", CLINE_SETTINGS_URI], check=False)
+    result = {
+        "client": "cline",
+        "status": "manual",
+        "written": not dry_run,
+        "changed": changed,
+        "path": str(handoff),
+        "handoff_status": "added" if changed else "reused",
+        "extension": extension,
+        "credential": credential,
+        "reason": (
+            "installed Cline exposes no file-backed provider settings or supported CLI SecretStorage API; "
+            "ModelDock wrote a non-secret handoff and leaves the API key in VS Code SecretStorage"
+        ),
+        "remediation": (
+            f"run `open {CLINE_SETTINGS_URI}` (or rerun with --open), choose OpenAI Compatible, "
+            "and paste the key once into Cline's secret field"
+        ),
+        "steps": [
+            "Choose OpenAI Compatible in Cline provider settings",
+            f"Set Base URL to {HERMES_API}",
+            "Set Model ID to auto",
+            f"Paste the key from {key_env} into Cline's secret field",
+        ],
+        "secret_written": False,
+        "settings_supported": bool(extension and extension.get("settings_supported")),
+    }
+    if extension is None:
+        result["status"] = "blocked"
+        result["reason"] = "Cline extension was not found in the supported VS Code/Cursor extension directories"
+        result["remediation"] = (
+            "install Cline in VS Code, then rerun `modeldock config cline --open`; "
+            "the handoff remains non-secret and does not edit extension storage"
+        )
+    return result
+
+
 def manual_client_config(client: str) -> dict[str, Any]:
     if client == "claude":
         return {
@@ -524,19 +831,48 @@ def manual_client_config(client: str) -> dict[str, Any]:
 def configure_clients(
     clients: list[str],
     *,
+    paths: RuntimePaths | None = None,
     dry_run: bool = False,
     opencode_path: Path | None = None,
     hermes_path: Path | None = None,
-    key_env: str = "LITELLM_MASTER_KEY",
+    claude_path: Path | None = None,
+    key_env: str | None = None,
+    key_file: Path | None = None,
+    yes: bool = False,
+    open_settings: bool = False,
 ) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
+    catalog_key_env = key_env or "LITELLM_MASTER_KEY"
     for client in clients:
         if client == "opencode":
-            results.append(configure_opencode(opencode_path, dry_run=dry_run, key_env=key_env))
+            results.append(configure_opencode(opencode_path, dry_run=dry_run, key_env=catalog_key_env))
         elif client == "hermes":
-            results.append(configure_hermes(hermes_path, dry_run=dry_run, key_env=key_env))
-        elif client in {"claude", "cline"}:
-            results.append(manual_client_config(client))
+            results.append(configure_hermes(hermes_path, dry_run=dry_run, key_env=catalog_key_env))
+        elif client == "claude":
+            if paths is None:
+                raise ModelDockError("runtime paths are required to configure Claude Code")
+            results.append(
+                configure_claude(
+                    paths,
+                    settings_path=claude_path,
+                    dry_run=dry_run,
+                    yes=yes,
+                    key_env=key_env,
+                    key_file=key_file,
+                )
+            )
+        elif client == "cline":
+            if paths is None:
+                raise ModelDockError("runtime paths are required to configure Cline")
+            results.append(
+                configure_cline(
+                    paths,
+                    dry_run=dry_run,
+                    open_settings=open_settings,
+                    key_env=key_env,
+                    key_file=key_file,
+                )
+            )
         else:
             raise ModelDockError(f"unsupported client: {client}")
     return {"clients": results, "dry_run": dry_run}
@@ -630,6 +966,8 @@ def run_setup(
         if clients:
             result["client"] = configure_clients(
                 clients,
+                paths=paths,
                 key_env=endpoints.api_key_env or "LITELLM_MASTER_KEY",
+                key_file=Path(endpoints.api_key_file).expanduser() if endpoints.api_key_file else None,
             )
     return 0, result

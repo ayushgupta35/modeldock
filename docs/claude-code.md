@@ -21,27 +21,30 @@ brew install --cask claude-code
 
 ## Configure
 
-`modeldock config claude` reports the safe environment setup but does not write
-credentials or pretend Claude Code has a persistent provider catalog:
+`modeldock config claude` writes Claude's supported user settings additively. It
+sets the gateway URL/model and creates a protected `apiKeyHelper` that reads an
+existing key at runtime; the key is not stored in `settings.json`:
 
 ```bash
-modeldock config claude
+modeldock config claude --dry-run
+modeldock config claude --yes
 ```
 
-Set these variables in the shell environment used to launch Claude Code:
+The resulting settings contain the equivalent of:
 
 ```bash
-export ANTHROPIC_BASE_URL="http://localhost:4000"
-export ANTHROPIC_API_KEY="$LITELLM_MASTER_KEY"
-export ANTHROPIC_MODEL="auto"
-export ANTHROPIC_CUSTOM_MODEL_OPTION="auto"
-export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME="LiteLLM auto"
+{
+  "apiKeyHelper": "~/.modeldock/.../claude-api-key.sh",
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://localhost:4000",
+    "ANTHROPIC_MODEL": "auto"
+  }
+}
 ```
 
-`LITELLM_MASTER_KEY` should be loaded from the ignored runtime `.env` at
-`~/modeldock/.runtime/.env` created by the router installer. Do not
-copy the key into tracked repository files or commit a settings file containing
-it. Claude Code has no separate local provider catalog in this
+Use `--key-env NAME` or `--key-file PATH` when the existing key is not in the
+discovered runtime sources. Conflicting Claude settings require `--yes`, and
+writes create a backup. Claude Code has no separate local provider catalog in this
 setup: the `ANTHROPIC_*` variables define its sole provider, and all effective
 model values are exactly `auto`. The custom-model metadata is retained only for
 Claude Code compatibility.
