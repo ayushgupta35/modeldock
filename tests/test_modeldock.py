@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
 from modeldock.cli import main  # noqa: E402
+from modeldock.auth import discover_api_key  # noqa: E402
 from modeldock.catalog import catalog_rows  # noqa: E402
 from modeldock.errors import ModelDockError  # noqa: E402
 from modeldock.registry import LiteLLMConfig, ModelRegistry, RouteStore  # noqa: E402
@@ -102,6 +103,148 @@ class ModelDockUnitTests(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True):
             result = main(["--runtime-dir", str(self.paths.root), "model", "test", "example"])
         self.assertEqual(result, 2)
+
+    def test_api_key_discovery_prefers_scoped_key_over_master_key(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "LITELLM_API_KEY": "scoped-secret",
+                "LITELLM_MASTER_KEY": "master-secret",
+            },
+            clear=True,
+        ):
+            credential = discover_api_key(self.paths)
+        self.assertEqual(credential.value, "scoped-secret")
+        self.assertEqual(credential.kind, "api_key")
+        self.assertEqual(credential.name, "LITELLM_API_KEY")
+        self.assertNotIn("scoped-secret", str(credential.metadata()))
+
+    def test_api_key_discovery_explicit_selector_does_not_fallback(self):
+        with patch.dict("os.environ", {"LITELLM_MASTER_KEY": "master-secret"}, clear=True):
+            with self.assertRaises(ModelDockError) as raised:
+                discover_api_key(self.paths, api_key_env="LITELLM_API_KEY")
+        self.assertIn("selected API-key environment variable", str(raised.exception))
+        self.assertNotIn("master-secret", str(raised.exception))
+
+    def test_api_key_discovery_reads_runtime_env_and_launchd_sources(self):
+        self.paths.env_file.write_text("LITELLM_API_KEY=env-secret\n", encoding="utf-8")
+        launchd = self.paths.root / "launchd"
+        launchd.mkdir()
+        plist = launchd / "local.litellm.router.plist"
+        import plistlib
+
+        plist.write_bytes(
+            plistlib.dumps(
+                {
+                    "EnvironmentVariables": {
+                        "LITELLM_PROXY_API_KEY": "plist-secret",
+                    }
+                }
+            )
+        )
+        with patch.dict("os.environ", {}, clear=True):
+            credential = discover_api_key(self.paths)
+        self.assertEqual(credential.value, "env-secret")
+        self.assertIn("env file", credential.source)
+
+    def test_api_key_discovery_resolves_configured_env_reference(self):
+        self.paths.config.write_text(
+            "general_settings:\n  master_key: os.environ/CUSTOM_LITELLM_KEY\n",
+            encoding="utf-8",
+        )
+        with patch.dict("os.environ", {"CUSTOM_LITELLM_KEY": "config-ref-secret"}, clear=True):
+            credential = discover_api_key(self.paths)
+        self.assertEqual(credential.value, "config-ref-secret")
+        self.assertIn("via process environment", credential.source)
+
+    def test_api_key_file_and_auth_status_are_redacted(self):
+        key_file = self.paths.root / "key.txt"
+        key_file.write_text("file-secret\n", encoding="utf-8")
+        with patch("modeldock.http.lite_models", return_value=[{"id": "auto"}]):
+            output = StringIO()
+            with redirect_stdout(output):
+                result = main(
+                    [
+                        "--runtime-dir",
+                        str(self.paths.root),
+                        "auth",
+                        "status",
+                        "--api-key-file",
+                        str(key_file),
+                    ]
+                )
+        self.assertEqual(result, 0)
+        rendered = output.getvalue()
+        self.assertIn("AUTHENTICATED", rendered)
+        self.assertNotIn("file-secret", rendered)
+
+    def test_auth_set_validates_before_writing_runtime_key(self):
+        with patch.dict("os.environ", {"PREMINTED_KEY": "preminted-secret"}, clear=True), patch(
+            "modeldock.cli.lite_models", return_value=[{"id": "auto"}]
+        ):
+            output = StringIO()
+            with redirect_stdout(output):
+                result = main(
+                    [
+                        "--runtime-dir",
+                        str(self.paths.root),
+                        "--json",
+                        "auth",
+                        "set",
+                        "--key-env",
+                        "PREMINTED_KEY",
+                    ]
+                )
+        self.assertEqual(result, 0)
+        self.assertIn("MODELDOCK_LITELLM_API_KEY=preminted-secret", self.paths.env_file.read_text(encoding="utf-8"))
+        self.assertNotIn("preminted-secret", output.getvalue())
+
+    def test_auth_set_does_not_write_after_validation_failure(self):
+        with patch.dict("os.environ", {"PREMINTED_KEY": "preminted-secret"}, clear=True), patch(
+            "modeldock.cli.lite_models",
+            side_effect=ModelDockError("request failed with HTTP 401: models"),
+        ):
+            result = main(
+                [
+                    "--runtime-dir",
+                    str(self.paths.root),
+                    "auth",
+                    "set",
+                    "--key-env",
+                    "PREMINTED_KEY",
+                ]
+            )
+        self.assertEqual(result, 2)
+        self.assertFalse(self.paths.env_file.exists())
+
+    def test_auth_replace_refuses_external_runtime(self):
+        self.paths.env_file.write_text("MODELDOCK_LITELLM_API_KEY=old-secret\n", encoding="utf-8")
+        with patch.dict("os.environ", {"PREMINTED_KEY": "new-secret"}, clear=True):
+            result = main(
+                [
+                    "--runtime-dir",
+                    str(self.paths.root),
+                    "auth",
+                    "replace",
+                    "--yes",
+                    "--key-env",
+                    "PREMINTED_KEY",
+                ]
+            )
+        self.assertEqual(result, 2)
+        self.assertIn("old-secret", self.paths.env_file.read_text(encoding="utf-8"))
+
+    def test_setup_plan_exposes_component_ownership_without_writing(self):
+        from modeldock.onboarding import setup_plan
+
+        with patch("modeldock.onboarding._probe", return_value=False), patch(
+            "modeldock.onboarding._brew_formula", return_value=None
+        ), patch("modeldock.onboarding._available", return_value=False):
+            plan = setup_plan(self.paths)
+        self.assertIn("components", plan)
+        self.assertEqual(plan["components"]["claude"]["status"], "manual-only")
+        self.assertEqual(plan["components"]["litellm_auth"]["redacted"], True)
+        self.assertFalse(self.paths.env_file.exists())
 
     def test_cli_eval_uses_mocked_provider(self):
         registry = ModelRegistry(self.paths)
@@ -225,7 +368,8 @@ custom_providers:
         first = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         self.assertTrue(first["skills"]["keep"])
         self.assertEqual(first["mcp"]["servers"][0]["name"], "existing")
-        self.assertEqual(first["model"]["provider"], "custom:ModelDock")
+        self.assertEqual(first["model"]["provider"], "custom")
+        self.assertEqual(first["model"]["default"], "existing")
         self.assertEqual(first["custom_providers"][0]["name"], "Existing")
         self.assertTrue(any(item["name"] == "ModelDock" for item in first["custom_providers"]))
         self.assertTrue(config_path.with_name("hermes.yaml.bak").exists())

@@ -52,6 +52,7 @@ required=(
   scripts/test-cli-live.sh
   src/modeldock/__init__.py
   src/modeldock/__main__.py
+  src/modeldock/auth.py
   src/modeldock/cli.py
   src/modeldock/catalog.py
   src/modeldock/errors.py

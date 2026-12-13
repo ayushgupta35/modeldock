@@ -8,11 +8,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 from .errors import ModelDockError
 from .http import ServiceEndpoints, endpoint_health
+from .auth import credential_metadata, discover_api_key, is_managed_runtime
 from .runtime import RuntimePaths, backup_once
 
 
@@ -55,8 +58,60 @@ def _brew_formula() -> str | None:
     return None
 
 
-def setup_plan(paths: RuntimePaths, client: str | None = None) -> dict[str, Any]:
+def _probe(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=1.0):
+            return True
+    except (OSError, urllib.error.URLError, TimeoutError):
+        return False
+
+
+def _launchd_loaded(label: str, plist: Path | None = None) -> bool:
+    if not _available("launchctl"):
+        return False
+    if plist is not None and not plist.is_file():
+        return False
+    result = subprocess.run(
+        ["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def setup_plan(
+    paths: RuntimePaths,
+    client: str | None = None,
+    endpoints: ServiceEndpoints | None = None,
+) -> dict[str, Any]:
+    endpoints = endpoints or ServiceEndpoints.from_env()
     root = repository_root()
+    ollama_ready = _probe(f"{endpoints.ollama}/api/version")
+    litellm_ready = _probe(f"{endpoints.litellm}/health/liveliness")
+    credentials = credential_metadata(
+        paths,
+        api_key_env=endpoints.api_key_env,
+        api_key_file=endpoints.api_key_file,
+    )
+    auth_authenticated = False
+    auth_error = None
+    if litellm_ready and credentials.get("configured"):
+        try:
+            from .http import lite_models
+
+            credential = discover_api_key(
+                paths,
+                api_key_env=endpoints.api_key_env,
+                api_key_file=endpoints.api_key_file,
+            )
+            lite_models(endpoints, paths, timeout=5, credential=credential)
+            auth_authenticated = True
+        except ModelDockError as exc:
+            auth_error = str(exc)
+    managed_runtime = is_managed_runtime(paths)
+    litellm_package = (paths.root / ".venv" / "bin" / "litellm").is_file() or _available("litellm")
+    launchd_present = (paths.root / "launchd" / "local.litellm.router.plist").is_file()
     checks = {
         "platform": {
             "ok": platform.system() == "Darwin",
@@ -95,6 +150,101 @@ def setup_plan(paths: RuntimePaths, client: str | None = None) -> dict[str, Any]
     ]
     if client:
         actions.append(f"configure the {client} client after the stack is healthy")
+    components: dict[str, dict[str, Any]] = {
+        "modeldock": {
+            "status": "reuse",
+            "detail": "current package is available",
+        },
+        "python": {
+            "status": "reuse" if checks["python"]["ok"] else "blocked",
+            "detail": checks["python"]["detail"],
+        },
+        "ollama": {
+            "status": "reuse" if ollama_ready else ("install" if checks["ollama"]["ok"] else "missing"),
+            "detail": "HTTP API ready" if ollama_ready else checks["ollama"]["detail"],
+            "managed": _launchd_loaded(
+                "local.ollama.serve",
+                paths.root / "launchd" / "local.ollama.serve.plist",
+            ),
+        },
+        "litellm_package": {
+            "status": "reuse" if litellm_package else "install",
+            "detail": "package available" if litellm_package else "LiteLLM executable not found",
+        },
+        "litellm_proxy": {
+            "status": "reuse" if litellm_ready else ("configure" if root else "blocked"),
+            "detail": "liveliness endpoint ready" if litellm_ready else "proxy not reachable",
+            "managed": _launchd_loaded(
+                "local.litellm.router",
+                paths.root / "launchd" / "local.litellm.router.plist",
+            ),
+        },
+        "litellm_config": {
+            "status": "reuse" if paths.config.is_file() else "configure",
+            "detail": str(paths.config),
+        },
+        "litellm_auth": {
+            "status": (
+                "reuse"
+                if auth_authenticated
+                else ("blocked" if credentials.get("configured") or litellm_ready else "configure")
+            ),
+            "detail": (
+                (
+                    f"{credentials.get('kind')} from {credentials.get('source')}; authenticated"
+                    if auth_authenticated
+                    else auth_error
+                )
+                if credentials.get("configured")
+                else "existing key required for authenticated operations"
+            ),
+            "managed": managed_runtime,
+            "redacted": True,
+        },
+        "database": {
+            "status": "reuse" if checks["postgresql"]["ok"] else "install",
+            "detail": checks["postgresql"]["detail"],
+        },
+        "launchd": {
+            "status": "reuse" if launchd_present or litellm_ready else ("configure" if root else "manual-only"),
+            "detail": (
+                "generated LiteLLM plist present"
+                if launchd_present
+                else ("external service appears healthy" if litellm_ready else "no ModelDock plist detected")
+            ),
+            "managed": managed_runtime,
+        },
+        "opencode": {
+            "status": "configure",
+            "detail": str(OPENCODE_CONFIG),
+            "manual": False,
+        },
+        "hermes": {
+            "status": "configure",
+            "detail": str(HERMES_CONFIG),
+            "manual": False,
+        },
+        "claude": {
+            "status": "manual-only",
+            "detail": "environment routing; no safe persistent catalog",
+            "manual": True,
+        },
+        "cline": {
+            "status": "manual-only",
+            "detail": "VS Code secret storage; no safe file edit",
+            "manual": True,
+        },
+    }
+    if litellm_ready and not credentials.get("configured") and not managed_runtime:
+        blockers.append(
+            "an existing LiteLLM proxy is reachable but no controlled API key was found; "
+            "provide --litellm-api-key-env NAME or --litellm-api-key-file PATH"
+        )
+    if litellm_ready and credentials.get("configured") and not auth_authenticated:
+        blockers.append(
+            "the discovered LiteLLM key was rejected; provide a valid existing key with "
+            "--litellm-api-key-env NAME or --litellm-api-key-file PATH"
+        )
     return {
         "runtime_dir": str(paths.root),
         "repository": str(root) if root else None,
@@ -106,6 +256,7 @@ def setup_plan(paths: RuntimePaths, client: str | None = None) -> dict[str, Any]
         },
         "checks": checks,
         "actions": actions,
+        "components": components,
         "preserves": [
             "existing runtime .env and secrets",
             "existing generated LiteLLM config",
@@ -165,7 +316,12 @@ def _write_yaml(path: Path, value: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
-def configure_opencode(path: Path | None = None, *, dry_run: bool = False) -> dict[str, Any]:
+def configure_opencode(
+    path: Path | None = None,
+    *,
+    dry_run: bool = False,
+    key_env: str = "LITELLM_MASTER_KEY",
+) -> dict[str, Any]:
     target = (path or OPENCODE_CONFIG).expanduser()
     if target.exists():
         try:
@@ -192,11 +348,11 @@ def configure_opencode(path: Path | None = None, *, dry_run: bool = False) -> di
     litellm.setdefault("npm", "@ai-sdk/openai-compatible")
     litellm.setdefault("api", OPENCODE_API)
     if "env" not in litellm:
-        litellm["env"] = ["LITELLM_MASTER_KEY"]
+        litellm["env"] = [key_env]
     elif not isinstance(litellm["env"], list):
         raise ModelDockError("OpenCode litellm provider env must be an array")
-    elif "LITELLM_MASTER_KEY" not in litellm["env"]:
-        litellm["env"].append("LITELLM_MASTER_KEY")
+    elif key_env not in litellm["env"]:
+        litellm["env"].append(key_env)
     models = litellm.setdefault("models", {})
     if not isinstance(models, dict):
         raise ModelDockError("OpenCode litellm provider models must be an object")
@@ -204,7 +360,7 @@ def configure_opencode(path: Path | None = None, *, dry_run: bool = False) -> di
     if not isinstance(auto, dict):
         raise ModelDockError("OpenCode litellm auto model must be an object")
     auto.setdefault("name", "LiteLLM auto")
-    after["model"] = "litellm/auto"
+    after.setdefault("model", "litellm/auto")
 
     enabled = after.get("enabled_providers")
     if isinstance(enabled, list):
@@ -239,7 +395,12 @@ def configure_opencode(path: Path | None = None, *, dry_run: bool = False) -> di
     }
 
 
-def configure_hermes(path: Path | None = None, *, dry_run: bool = False) -> dict[str, Any]:
+def configure_hermes(
+    path: Path | None = None,
+    *,
+    dry_run: bool = False,
+    key_env: str = "LITELLM_MASTER_KEY",
+) -> dict[str, Any]:
     try:
         import yaml
     except ImportError as exc:  # pragma: no cover - package dependency normally supplies this
@@ -262,15 +423,11 @@ def configure_hermes(path: Path | None = None, *, dry_run: bool = False) -> dict
     model = after.setdefault("model", {})
     if not isinstance(model, dict):
         raise ModelDockError("Hermes model config must be a mapping")
-    model.update(
-        {
-            "default": "auto",
-            "provider": "custom:ModelDock",
-            "base_url": HERMES_API,
-        }
-    )
+    model.setdefault("default", "auto")
+    model.setdefault("provider", "custom:ModelDock")
+    model.setdefault("base_url", HERMES_API)
     if not model.get("api_key"):
-        model["api_key"] = "${LITELLM_MASTER_KEY}"
+        model["api_key"] = "${" + key_env + "}"
 
     providers = after.setdefault("custom_providers", [])
     if not isinstance(providers, list):
@@ -285,7 +442,7 @@ def configure_hermes(path: Path | None = None, *, dry_run: bool = False) -> dict
     else:
         expected = {
             "base_url": HERMES_API,
-            "key_env": "LITELLM_MASTER_KEY",
+            "key_env": key_env,
             "model": "auto",
             "discover_models": False,
         }
@@ -299,7 +456,7 @@ def configure_hermes(path: Path | None = None, *, dry_run: bool = False) -> dict
     modeldock.update(
         {
             "base_url": HERMES_API,
-            "key_env": "LITELLM_MASTER_KEY",
+            "key_env": key_env,
             "model": "auto",
             "discover_models": False,
         }
@@ -316,7 +473,10 @@ def configure_hermes(path: Path | None = None, *, dry_run: bool = False) -> dict
             validated = yaml.safe_load(target.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             raise ModelDockError("Hermes config validation failed after writing") from exc
-        if not isinstance(validated, dict) or validated.get("model", {}).get("provider") != "custom:ModelDock":
+        if not isinstance(validated, dict) or not any(
+            isinstance(item, dict) and item.get("name") == "ModelDock"
+            for item in validated.get("custom_providers", [])
+        ):
             raise ModelDockError("Hermes config validation failed after writing")
     return {
         "client": "hermes",
@@ -340,7 +500,7 @@ def manual_client_config(client: str) -> dict[str, Any]:
             "reason": "Claude Code exposes environment-based routing rather than a safe persistent provider catalog",
             "steps": [
                 'export ANTHROPIC_BASE_URL="http://localhost:4000"',
-                'export ANTHROPIC_API_KEY="$LITELLM_MASTER_KEY"',
+                'export ANTHROPIC_API_KEY="${LITELLM_API_KEY:-$LITELLM_MASTER_KEY}"',
                 'export ANTHROPIC_MODEL="auto"',
                 'export ANTHROPIC_CUSTOM_MODEL_OPTION="auto"',
                 'export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME="ModelDock auto"',
@@ -367,13 +527,14 @@ def configure_clients(
     dry_run: bool = False,
     opencode_path: Path | None = None,
     hermes_path: Path | None = None,
+    key_env: str = "LITELLM_MASTER_KEY",
 ) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     for client in clients:
         if client == "opencode":
-            results.append(configure_opencode(opencode_path, dry_run=dry_run))
+            results.append(configure_opencode(opencode_path, dry_run=dry_run, key_env=key_env))
         elif client == "hermes":
-            results.append(configure_hermes(hermes_path, dry_run=dry_run))
+            results.append(configure_hermes(hermes_path, dry_run=dry_run, key_env=key_env))
         elif client in {"claude", "cline"}:
             results.append(manual_client_config(client))
         else:
@@ -389,8 +550,24 @@ def run_setup(
     dry_run: bool = False,
     yes: bool = False,
     as_json: bool = False,
+    components: str | None = None,
+    skip_components: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    plan = setup_plan(paths, client)
+    plan = setup_plan(paths, client, endpoints)
+    selected = {
+        item.strip().lower()
+        for item in (components or "").split(",")
+        if item.strip()
+    }
+    skipped = {
+        item.strip().lower()
+        for item in (skip_components or "").split(",")
+        if item.strip()
+    }
+    plan["selection"] = {
+        "components": sorted(selected),
+        "skipped": sorted(skipped),
+    }
     if dry_run:
         return 0, plan
     if plan["blockers"]:
@@ -406,26 +583,53 @@ def run_setup(
     installer = root / "scripts" / "install.sh"
     environment = os.environ.copy()
     environment["LITELLM_RUNTIME_DIR"] = str(paths.root)
-    completed = subprocess.run(
-        ["bash", str(installer)],
-        cwd=root,
-        env=environment,
-        check=False,
-        stdout=subprocess.PIPE if as_json else None,
-        text=True,
-    )
-    if completed.returncode != 0:
-        raise ModelDockError(f"stack installer failed with exit code {completed.returncode}")
+    core_components = {"stack", "ollama", "litellm", "postgres", "database", "launchd"}
+    run_installer = not selected or bool(selected & core_components)
+    run_installer = run_installer and not core_components.issubset(skipped)
+    if skipped & core_components:
+        run_installer = False
+    if plan["components"]["litellm_proxy"]["status"] == "reuse" and not plan["components"]["litellm_proxy"].get(
+        "managed", False
+    ):
+        # The bundled installer owns launchd services and cannot safely install
+        # only one missing dependency beside an externally owned proxy.
+        run_installer = False
+    if run_installer:
+        completed = subprocess.run(
+            ["bash", str(installer)],
+            cwd=root,
+            env=environment,
+            check=False,
+            stdout=subprocess.PIPE if as_json else None,
+            text=True,
+        )
+        if completed.returncode != 0:
+            raise ModelDockError(f"stack installer failed with exit code {completed.returncode}")
 
     result: dict[str, Any] = {
-        "setup": "complete",
+        "setup": "complete" if run_installer else "partial",
         "runtime_dir": str(paths.root),
         "services": endpoint_health(endpoints, paths),
         "preserved_existing_state": True,
+        "selection": plan["selection"],
     }
     from .registry import LiteLLMConfig
 
-    result["litellm"] = LiteLLMConfig(paths.config).configure_modeldock()
+    if paths.config.is_file():
+        result["litellm"] = LiteLLMConfig(paths.config).configure_modeldock()
+    else:
+        result["litellm"] = {
+            "status": "manual",
+            "written": False,
+            "reason": "LiteLLM config path is not available for additive migration",
+        }
     if client:
-        result["client"] = configure_clients([client] if client != "all" else ["opencode", "hermes", "claude", "cline"])
+        clients = [client] if client != "all" else ["opencode", "hermes", "claude", "cline"]
+        if selected:
+            clients = [item for item in clients if item in selected or "clients" in selected]
+        if clients:
+            result["client"] = configure_clients(
+                clients,
+                key_env=endpoints.api_key_env or "LITELLM_MASTER_KEY",
+            )
     return 0, result

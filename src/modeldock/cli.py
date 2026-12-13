@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import getpass
 import hashlib
 import json
 import os
@@ -16,6 +17,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .errors import ModelDockError
+from .auth import (
+    ApiCredential,
+    credential_metadata,
+    discover_api_key,
+    is_managed_runtime,
+    restore_runtime_backup,
+    runtime_key_value,
+    write_runtime_key,
+)
 from .catalog import (
     _catalog_model_ids,
     catalog_rows,
@@ -24,6 +34,7 @@ from .catalog import (
 from .http import (
     ServiceEndpoints,
     chat,
+    auth_status,
     endpoint_health,
     lite_models,
     ollama_delete,
@@ -133,6 +144,24 @@ def _print_human(value: Any) -> None:
     if "filter" in value and "models" in value:
         _print_models(value["models"], str(value["filter"]), False)
         return
+    if "authenticated" in value and "credentials" in value and "endpoint" in value:
+        terminal.heading("LiteLLM authentication")
+        credentials = value.get("credentials", {})
+        terminal.key_values(
+            [
+                ("Status", terminal.status(str(value.get("status", "unknown")))),
+                ("Endpoint", value.get("endpoint")),
+                ("Source", credentials.get("source", "not found")),
+                ("Key type", credentials.get("kind", "not configured")),
+                ("Ownership", value.get("management", {}).get("mode", "unknown")),
+                ("Models", value.get("model_count", "not checked")),
+            ]
+        )
+        if value.get("error"):
+            terminal.note(str(value["error"]))
+        if value.get("action"):
+            terminal.note(str(value["action"]))
+        return
     if "active_route" in value and "services" in value:
         terminal.heading("ModelDock status")
         terminal.key_values(
@@ -162,6 +191,18 @@ def _print_human(value: Any) -> None:
         if rows:
             print()
             terminal.table(["Check", "Status", "Detail"], rows)
+        components = value.get("components", {})
+        if isinstance(components, dict) and components:
+            print()
+            terminal.heading("Components")
+            terminal.table(
+                ["Component", "Action", "Detail"],
+                [
+                    [name, terminal.status(str(detail.get("status", "unknown"))), detail.get("detail", "")]
+                    for name, detail in components.items()
+                    if isinstance(detail, dict)
+                ],
+            )
         terminal.note("Planned actions:")
         for action in value.get("actions", []):
             print(f"  - {action}")
@@ -765,8 +806,153 @@ def _cmd_setup(
         dry_run=args.dry_run,
         yes=args.yes,
         as_json=as_json,
+        components=args.components,
+        skip_components=args.skip_components,
     )
     _print(result, as_json)
+    return 0
+
+
+def _input_credential(
+    args: argparse.Namespace,
+    paths: RuntimePaths,
+) -> ApiCredential:
+    key_env = getattr(args, "key_env", None)
+    key_file = getattr(args, "key_file", None)
+    if key_env and key_file:
+        raise ModelDockError("choose only one of --key-env or --key-file")
+    if key_env:
+        return discover_api_key(paths, api_key_env=key_env)
+    if key_file:
+        return discover_api_key(paths, api_key_file=key_file)
+    if not sys.stdin.isatty():
+        raise ModelDockError(
+            "auth set requires --key-env, --key-file, or an interactive terminal for a secure prompt"
+        )
+    value = getpass.getpass("LiteLLM API key (input hidden): ").strip()
+    if not value:
+        raise ModelDockError("no API key was provided")
+    return ApiCredential(value, "interactive prompt", "api_key", "interactive prompt")
+
+
+def _kickstart_managed_litellm(paths: RuntimePaths) -> None:
+    if not is_managed_runtime(paths):
+        raise ModelDockError(
+            "the selected key is not owned by a ModelDock-managed launchd runtime; "
+            "refusing to restart an external service"
+        )
+    label = "local.litellm.router"
+    domain = f"gui/{os.getuid()}/{label}"
+    completed = subprocess.run(
+        ["launchctl", "kickstart", "-k", domain],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise ModelDockError("could not restart the managed LiteLLM launchd service")
+
+
+def _cmd_auth_set(
+    args: argparse.Namespace,
+    paths: RuntimePaths,
+    endpoints: ServiceEndpoints,
+    as_json: bool,
+) -> int:
+    credential = _input_credential(args, paths)
+    models = lite_models(endpoints, paths, credential=credential)
+    target = args.target_env
+    existing = runtime_key_value(paths, target)
+    if existing is not None and existing != credential.value:
+        raise ModelDockError(
+            f"{target} already exists in the runtime; use `modeldock auth replace --yes` "
+            "for an explicit replacement"
+        )
+    stored = write_runtime_key(paths, target, credential.value, replace=False)
+    result = {
+        "status": "unchanged" if not stored["changed"] else "configured",
+        "target": target,
+        "source": credential.source,
+        "key_type": credential.kind,
+        "model_count": len(models),
+        "stored": stored,
+        "redacted": True,
+        "validated_before_write": True,
+        "secret_written_to_client_config": False,
+    }
+    _print(result, as_json)
+    return 0
+
+
+def _cmd_auth_replace(
+    args: argparse.Namespace,
+    paths: RuntimePaths,
+    endpoints: ServiceEndpoints,
+    as_json: bool,
+) -> int:
+    if not args.yes:
+        raise ModelDockError("auth replace is destructive; rerun with --yes after reviewing the target")
+    if not is_managed_runtime(paths):
+        raise ModelDockError(
+            "auth replace is limited to a ModelDock-managed runtime; external LiteLLM keys are "
+            "never replaced without an explicit external service/config workflow"
+        )
+    target = args.target_env
+    current = runtime_key_value(paths, target)
+    if current is None:
+        raise ModelDockError(
+            f"managed key {target} is not present in {paths.env_file}; refusing to guess or replace an external key"
+        )
+    credential = _input_credential(args, paths)
+    if target != "LITELLM_MASTER_KEY":
+        models = lite_models(endpoints, paths, credential=credential)
+        stored = write_runtime_key(paths, target, credential.value, replace=True)
+        result = {
+            "status": "unchanged" if not stored["changed"] else "replaced",
+            "target": target,
+            "source": credential.source,
+            "model_count": len(models),
+            "stored": stored,
+            "validated_before_write": True,
+            "service_restarted": False,
+            "redacted": True,
+        }
+        _print(result, as_json)
+        return 0
+
+    stored = write_runtime_key(paths, target, credential.value, replace=True)
+    try:
+        _kickstart_managed_litellm(paths)
+        models = lite_models(endpoints, paths, credential=credential)
+    except ModelDockError:
+        restore_runtime_backup(paths, stored.get("backup"))
+        try:
+            _kickstart_managed_litellm(paths)
+        except ModelDockError:
+            pass
+        raise
+    result = {
+        "status": "replaced",
+        "target": target,
+        "source": credential.source,
+        "model_count": len(models),
+        "stored": stored,
+        "validated_before_write": False,
+        "validated_after_restart": True,
+        "service_restarted": True,
+        "redacted": True,
+    }
+    _print(result, as_json)
+    return 0
+
+
+def _cmd_auth_status(
+    paths: RuntimePaths,
+    endpoints: ServiceEndpoints,
+    as_json: bool,
+) -> int:
+    _print(auth_status(endpoints, paths), as_json)
     return 0
 
 
@@ -784,6 +970,11 @@ def _cmd_config_client(
         result = LiteLLMConfig(
             Path(args.path).expanduser() if args.path else paths.config
         ).configure_modeldock(dry_run=args.dry_run)
+        result["authentication"] = credential_metadata(
+            paths,
+            api_key_env=getattr(args, "api_key_env", None),
+            api_key_file=getattr(args, "api_key_file", None),
+        )
         _print(result, as_json)
         return 0
     result = configure_clients(
@@ -816,6 +1007,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--litellm-url", help="LiteLLM base URL")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     parser.add_argument("--no-color", action="store_true", help="disable colors and status glyphs")
+    parser.add_argument("--api-key-env", help="read the LiteLLM key from this environment variable")
+    parser.add_argument("--api-key-file", help="read the LiteLLM key from this local file")
     sub = parser.add_subparsers(
         dest="command",
         required=True,
@@ -824,22 +1017,36 @@ def _parser() -> argparse.ArgumentParser:
     setup = sub.add_parser("setup", help="plan or run the full local stack onboarding")
     setup.add_argument("--dry-run", action="store_true", help="show checks and planned changes without modifying anything")
     setup.add_argument("--yes", action="store_true", help="run noninteractively and approve setup changes")
+    setup.add_argument("--components", "--only", dest="components", help="comma-separated components to apply")
+    setup.add_argument("--skip-components", help="comma-separated components to skip")
+    setup.add_argument("--litellm-api-key-env", help="use this existing key environment variable during setup")
+    setup.add_argument("--litellm-api-key-file", help="use this existing key file during setup")
     setup.add_argument(
         "--client",
         choices=["all", "opencode", "hermes", "claude", "cline"],
         help="configure one client, or all supported clients, after stack setup",
     )
+    setup.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    setup.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     sub.add_parser("doctor", help="check runtime, services, and credential presence")
     sub.add_parser("status", help="show service and ModelDock state")
+    sub.choices["doctor"].add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    sub.choices["doctor"].add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    sub.choices["status"].add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    sub.choices["status"].add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     models = sub.add_parser("models", help="show the LiteLLM and local model catalogs")
     model_filter = models.add_mutually_exclusive_group()
     model_filter.add_argument("--all", action="store_true", help="show LiteLLM and local Ollama models")
     model_filter.add_argument("--local", action="store_true", help="show local Ollama/runtime models only")
     model_filter.add_argument("--cloud", action="store_true", help="show confirmed cloud-backed LiteLLM models only")
     models.add_argument("--json", dest="command_json", action="store_true", help="emit machine-readable JSON")
+    models.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    models.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     model = sub.add_parser("model", help="manage model sources and registrations")
     model_sub = model.add_subparsers(dest="model_command", required=True)
     model_sub.add_parser("list", help="list registered and discoverable models")
+    model_sub.choices["list"].add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    model_sub.choices["list"].add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     add = model_sub.add_parser("add", help="add an explicit ollama:<tag> or hf:<repo> source")
     add.add_argument("source")
     add.add_argument("--name")
@@ -852,6 +1059,8 @@ def _parser() -> argparse.ArgumentParser:
     test.add_argument("model")
     test.add_argument("--prompt", default="Reply with exactly: OK")
     test.add_argument("--timeout", type=float, default=120)
+    test.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    test.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     remove = model_sub.add_parser("remove", help="unregister a model without deleting local weights")
     remove.add_argument("model")
     remove.add_argument("--delete-local", action="store_true")
@@ -875,10 +1084,14 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--warm-samples", type=int, help="override the warm sample count")
     evaluate.add_argument("--ollama-model", default="", help="exact local Ollama tag to unload for cold samples")
     evaluate.add_argument("--keep-alive", default="30m", help="keep-alive label recorded with the benchmark")
+    evaluate.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    evaluate.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     prewarm = sub.add_parser("prewarm", help="warm a model through the LiteLLM gateway")
     prewarm.add_argument("model", nargs="?")
     prewarm.add_argument("--keep-alive", default=os.environ.get("LITELLM_PREWARM_KEEP_ALIVE", "30m"))
     prewarm.add_argument("--timeout", type=float, default=120)
+    prewarm.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    prewarm.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     cache = sub.add_parser("cache", help="manage safe local cache metadata")
     cache_sub = cache.add_subparsers(dest="cache_command", required=True)
     cache_sub.add_parser("clear", help="clear ModelDock cache files only")
@@ -895,6 +1108,8 @@ def _parser() -> argparse.ArgumentParser:
     sync.add_argument("--hermes-path", help="Hermes YAML path")
     sync.add_argument("--dry-run", action="store_true", help="show changes without writing client files")
     sync.add_argument("--json", dest="command_json", action="store_true", help="emit machine-readable JSON")
+    sync.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    sync.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     client = sub.add_parser("client", help="configure supported client integrations")
     client_sub = client.add_subparsers(dest="client_command", required=True)
     configure = client_sub.add_parser("configure", help="configure clients additively and safely")
@@ -909,6 +1124,9 @@ def _parser() -> argparse.ArgumentParser:
         client_parser = configure_sub.add_parser(client_name, help=help_text)
         client_parser.add_argument("--path", help="client config path (OpenCode JSON or Hermes YAML)")
         client_parser.add_argument("--dry-run", action="store_true", help="show changes without writing the file")
+        if client_name == "litellm":
+            client_parser.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+            client_parser.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     all_clients = configure_sub.add_parser("all", help="configure OpenCode and Hermes; show manual steps for Claude Code and Cline")
     all_clients.add_argument("--opencode-path", help="OpenCode JSON path")
     all_clients.add_argument("--hermes-path", help="Hermes YAML path")
@@ -933,6 +1151,39 @@ def _parser() -> argparse.ArgumentParser:
     litellm_alias = config_sub.add_parser("litellm", help="add ModelDock's hook and alias without replacing LiteLLM settings")
     litellm_alias.add_argument("--path", help="LiteLLM YAML path (default: runtime config)")
     litellm_alias.add_argument("--dry-run", action="store_true", help="show changes without writing the file")
+    litellm_alias.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    litellm_alias.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    auth = sub.add_parser("auth", help="inspect LiteLLM key discovery and authentication")
+    auth_sub = auth.add_subparsers(dest="auth_command", required=True)
+    auth_status_parser = auth_sub.add_parser("status", help="show redacted key-source and authentication status")
+    auth_status_parser.add_argument("--api-key-env", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    auth_status_parser.add_argument("--api-key-file", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    auth_set = auth_sub.add_parser("set", help="validate and store an existing LiteLLM key for this runtime")
+    auth_set.add_argument("--key-env", help="read a pre-minted key from this environment variable")
+    auth_set.add_argument("--key-file", help="read a pre-minted key from this local file")
+    auth_set.add_argument(
+        "--target-env",
+        default="MODELDOCK_LITELLM_API_KEY",
+        help="protected runtime variable to update (default: MODELDOCK_LITELLM_API_KEY)",
+    )
+    auth_replace = auth_sub.add_parser("replace", help="explicitly replace a managed runtime key")
+    auth_replace.add_argument("--key-env", help="read a pre-minted replacement key from this environment variable")
+    auth_replace.add_argument("--key-file", help="read a pre-minted replacement key from this local file")
+    auth_replace.add_argument(
+        "--target-env",
+        choices=["MODELDOCK_LITELLM_API_KEY", "LITELLM_MASTER_KEY"],
+        default="MODELDOCK_LITELLM_API_KEY",
+    )
+    auth_replace.add_argument("--yes", action="store_true", help="approve replacement and any managed service restart")
+    auth_rotate = auth_sub.add_parser("rotate", help="explicit alias for auth replace")
+    auth_rotate.add_argument("--key-env", help="read a pre-minted replacement key from this environment variable")
+    auth_rotate.add_argument("--key-file", help="read a pre-minted replacement key from this local file")
+    auth_rotate.add_argument(
+        "--target-env",
+        choices=["MODELDOCK_LITELLM_API_KEY", "LITELLM_MASTER_KEY"],
+        default="MODELDOCK_LITELLM_API_KEY",
+    )
+    auth_rotate.add_argument("--yes", action="store_true", help="approve replacement and any managed service restart")
     return parser
 
 
@@ -942,9 +1193,18 @@ def main(argv: list[str] | None = None) -> int:
     global _NO_COLOR
     _NO_COLOR = bool(args.no_color)
     paths = RuntimePaths(resolve_runtime_dir(args.runtime_dir))
+    configured_endpoints = ServiceEndpoints.from_env()
+    setup_key_env = getattr(args, "litellm_api_key_env", None)
+    setup_key_file = getattr(args, "litellm_api_key_file", None)
+    selected_key_env = setup_key_env or args.api_key_env or configured_endpoints.api_key_env
+    selected_key_file = setup_key_file or args.api_key_file or configured_endpoints.api_key_file
+    if selected_key_env and selected_key_file:
+        parser.error("choose only one of --api-key-env/--api-key-file or --litellm-api-key-env/--litellm-api-key-file")
     endpoints = ServiceEndpoints(
-        args.ollama_url.rstrip("/") if args.ollama_url else ServiceEndpoints.from_env().ollama,
-        args.litellm_url.rstrip("/") if args.litellm_url else ServiceEndpoints.from_env().litellm,
+        ollama=args.ollama_url.rstrip("/") if args.ollama_url else configured_endpoints.ollama,
+        litellm=args.litellm_url.rstrip("/") if args.litellm_url else configured_endpoints.litellm,
+        api_key_env=selected_key_env,
+        api_key_file=selected_key_file,
     )
     registry = ModelRegistry(paths)
     routes = RouteStore(paths)
@@ -983,6 +1243,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.catalog_command == "sync":
                 return _cmd_catalog_sync(args, paths, endpoints, output_json)
             parser.error("catalog requires a subcommand")
+        if args.command == "auth":
+            if args.auth_command == "status":
+                return _cmd_auth_status(paths, endpoints, output_json)
+            if args.auth_command == "set":
+                return _cmd_auth_set(args, paths, endpoints, output_json)
+            if args.auth_command in {"replace", "rotate"}:
+                return _cmd_auth_replace(args, paths, endpoints, output_json)
+            parser.error("auth requires a subcommand")
         if args.command == "cache":
             return _cmd_cache_clear(paths, output_json)
         parser.error("unsupported command")

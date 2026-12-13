@@ -61,6 +61,54 @@ If Homebrew permissions, macOS approval, account sign-in, or another external
 decision is required, setup stops with the underlying actionable error; it
 does not bypass the approval or silently continue with a partial stack.
 
+## Existing LiteLLM and key discovery
+
+ModelDock is an adaptive integration layer, not an all-or-nothing replacement
+distribution. It can reuse any combination of an existing LiteLLM proxy,
+database, Ollama installation, launchd/service owner, and client configuration.
+`modeldock setup --dry-run` reports each component independently and does not
+write or rotate credentials.
+
+For an existing LiteLLM deployment with a pre-minted key, pass the source
+explicitly:
+
+```bash
+modeldock setup --dry-run --litellm-api-key-env EXISTING_LITELLM_KEY
+modeldock setup --yes --litellm-api-key-file ~/.config/modeldock/litellm.key
+```
+
+The selector tells ModelDock how to authenticate; it does not copy the key
+into tracked files or client configuration. `modeldock auth status` reports
+the discovered source name/type, whether `/v1/models` accepts it, and whether
+the source is ModelDock-managed or external. If no controlled key is
+available, setup stops and asks for `--litellm-api-key-env`,
+`--litellm-api-key-file`, or an explicit key-management decision. It never
+guesses from a hash, scrapes a process response, or replaces an external key.
+
+To persist a validated key for ModelDock-only use:
+
+```bash
+modeldock auth set --key-env EXISTING_LITELLM_KEY
+modeldock auth status
+```
+
+The value is stored only in the protected runtime `.env` under
+`MODELDOCK_LITELLM_API_KEY`; provider/client files continue to use environment
+references. `auth replace`/`auth rotate` require `--yes`, create a backup, and
+refuse external LiteLLM ownership. Replacing a ModelDock-managed master key
+restarts its own launchd service and rolls back if authenticated validation
+fails.
+
+Common partial-installation examples:
+
+```bash
+# Keep an existing proxy/database; configure only client files.
+modeldock setup --components opencode,hermes --yes
+
+# Keep an existing Ollama service; add the missing ModelDock/LiteLLM pieces.
+modeldock setup --skip-components ollama --dry-run
+```
+
 Combine full setup with a supported client integration only when desired:
 
 ```bash

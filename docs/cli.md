@@ -19,17 +19,59 @@ Unknown options produce a concise suggestion instead of a Python traceback.
 ```text
 modeldock doctor
 modeldock status
+modeldock auth status
 ```
 
-`doctor` checks runtime files, Ollama, LiteLLM, and whether a master key is
-configured. It never prints the key. `status` reports registered models, route
-state, and service readiness.
+`doctor` checks runtime files, Ollama, LiteLLM, and whether an authenticated
+key source is configured. It never prints the key. `status` reports registered
+models, route state, and service readiness. `auth status` checks the
+unauthenticated liveliness endpoint separately from authenticated
+`/v1/models` access and reports only the source name, key type, ownership
+(`managed`, `external`, or `unconfigured`), and model count.
+
+ModelDock discovers keys only from controlled local sources, in this order:
+an explicit selector, an explicit key file, known process environment names
+(`MODELDOCK_LITELLM_API_KEY`, `LITELLM_API_KEY`, `LITELLM_PROXY_API_KEY`,
+`LITELLM_MASTER_KEY`), the selected runtime `.env`, configured env files,
+launchd `EnvironmentVariables`, and documented LiteLLM config references. A
+scoped LiteLLM API key is preferred over a master key. If no key is found,
+authenticated commands stop with a remediation; ModelDock cannot derive a key
+from a hash or process response and never rotates an external secret.
+
+Use an explicit source without exposing the value:
+
+```text
+modeldock --api-key-env EXISTING_LITELLM_KEY models --all
+modeldock models --all --api-key-file ~/.config/modeldock/litellm.key
+```
+
+For a pre-minted key that should be available to this ModelDock runtime,
+validate it before storing it in the protected runtime `.env`:
+
+```text
+modeldock auth set --key-env EXISTING_LITELLM_KEY
+modeldock auth set --key-file ~/.config/modeldock/litellm.key
+```
+
+The default storage variable is `MODELDOCK_LITELLM_API_KEY`; it is not copied
+into client configs or tracked files. Replacing a managed runtime key is
+explicit and backed up:
+
+```text
+modeldock auth replace --key-env NEW_KEY --yes
+modeldock auth replace --target-env LITELLM_MASTER_KEY --key-file /secure/new.key --yes
+```
+
+The master-key form restarts only a ModelDock-owned launchd service and rolls
+back on validation failure. External LiteLLM configurations are refused by
+default; use the external service's own documented key-management workflow.
 
 ## Onboarding
 
 ```text
 modeldock setup --dry-run
 modeldock setup [--yes] [--client all|opencode|hermes|claude|cline]
+modeldock setup [--components opencode,hermes] [--skip-components ollama]
 modeldock config --all [--dry-run]
 modeldock config opencode|hermes [--dry-run] [--path <file>]
 modeldock config claude|cline [--dry-run]
@@ -39,8 +81,15 @@ modeldock client configure all|opencode|hermes|claude|cline|litellm
 
 `setup --dry-run` is read-only. Without `--yes`, a real setup asks for
 confirmation when attached to a terminal and refuses noninteractive changes.
-The command reuses existing runtime state and delegates service installation
-to the repository's existing installer. Client configuration is additive:
+The plan classifies Python/ModelDock, Ollama, LiteLLM package/proxy/config/key,
+database, launchd ownership, and each client independently as `reuse`,
+`configure`, `install`, `blocked`, or `manual-only`. This supports partial
+installations: an existing proxy/database can be reused while only missing
+components are selected for addition. `--components` (also `--only`) and
+`--skip-components` limit the approved actions.
+
+Without a component restriction, setup reuses existing runtime state and
+delegates service installation to the repository's existing installer. Client configuration is additive:
 OpenCode and Hermes are written with atomic backups, existing unknown keys,
 skills, MCPs, tools, providers, and credentials are preserved, and repeated
 runs are idempotent. Claude Code is environment-only and Cline uses VS Code
@@ -73,8 +122,9 @@ headroom. Non-GGUF or non-Ollama-compatible artifacts remain an explicit
 import step rather than being silently converted. Removal unregisters first;
 `--delete-local` is an explicit destructive opt-in.
 
-`models --all` authenticates with the existing LiteLLM master key, fetches
-`/v1/models`, and merges those entries with installed Ollama tags. `--local`
+`models --all` authenticates with a discovered LiteLLM API key (preferring a
+scoped key over the master key), fetches `/v1/models`, and merges those entries
+with installed Ollama tags. `--local`
 only reads Ollama/runtime state; `--cloud` includes only entries whose
 provider metadata is confidently recognized as cloud-backed. Unknown or
 gateway-only metadata is shown as `source=unknown` rather than guessed.
@@ -90,7 +140,7 @@ modeldock catalog sync --client all \
   --hermes-path ~/.hermes/config.yaml
 ```
 
-Catalog sync authenticates with the existing LiteLLM master key and uses
+Catalog sync authenticates with a discovered LiteLLM API key and uses
 `/v1/models` as the source of model IDs. It adds only missing entries to the
 file-based OpenCode and Hermes catalogs, creates a backup before a real write,
 preserves unknown keys/providers/skills/MCPs/tools, keeps the existing `auto`

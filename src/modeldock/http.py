@@ -8,20 +8,25 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from .auth import ApiCredential, credential_metadata, discover_api_key, management_metadata
 from .errors import ModelDockError
-from .runtime import RuntimePaths, runtime_env
+from .runtime import RuntimePaths
 
 
 @dataclass(frozen=True)
 class ServiceEndpoints:
     ollama: str = "http://127.0.0.1:11434"
     litellm: str = "http://127.0.0.1:4000"
+    api_key_env: str | None = None
+    api_key_file: str | None = None
 
     @classmethod
     def from_env(cls) -> "ServiceEndpoints":
         return cls(
             os.environ.get("OLLAMA_BASE_URL", cls.ollama).rstrip("/"),
             os.environ.get("LITELLM_BASE_URL", cls.litellm).rstrip("/"),
+            os.environ.get("MODELDOCK_API_KEY_ENV"),
+            os.environ.get("MODELDOCK_API_KEY_FILE"),
         )
 
 
@@ -69,10 +74,21 @@ def json_request(
 
 
 def master_key(paths: RuntimePaths) -> str:
-    key = runtime_env(paths).get("LITELLM_MASTER_KEY", "")
-    if not key:
-        raise ModelDockError("LiteLLM master key is not configured in the environment or runtime .env")
-    return key
+    return discover_api_key(paths).value
+
+
+def _credential(
+    endpoints: ServiceEndpoints,
+    paths: RuntimePaths,
+    credential: ApiCredential | None = None,
+) -> ApiCredential:
+    if credential is not None:
+        return credential
+    return discover_api_key(
+        paths,
+        api_key_env=endpoints.api_key_env,
+        api_key_file=endpoints.api_key_file,
+    )
 
 
 def ollama_tags(endpoints: ServiceEndpoints, timeout: float = 5) -> list[dict[str, Any]]:
@@ -132,10 +148,16 @@ def ollama_pull(endpoints: ServiceEndpoints, tag: str, timeout: float = 900) -> 
     return payload if isinstance(payload, dict) else {"status": "completed"}
 
 
-def lite_models(endpoints: ServiceEndpoints, paths: RuntimePaths, timeout: float = 10) -> list[dict[str, Any]]:
+def lite_models(
+    endpoints: ServiceEndpoints,
+    paths: RuntimePaths,
+    timeout: float = 10,
+    *,
+    credential: ApiCredential | None = None,
+) -> list[dict[str, Any]]:
     payload = json_request(
         f"{endpoints.litellm}/v1/models",
-        headers={"Authorization": f"Bearer {master_key(paths)}"},
+        headers={"Authorization": f"Bearer {_credential(endpoints, paths, credential).value}"},
         timeout=timeout,
     )
     models = payload.get("data", [])
@@ -150,6 +172,7 @@ def chat(
     *,
     timeout: float = 120,
     keep_alive: str | None = None,
+    credential: ApiCredential | None = None,
 ) -> tuple[dict[str, Any], float]:
     payload: dict[str, Any] = {
         "model": model,
@@ -165,7 +188,7 @@ def chat(
         f"{endpoints.litellm}/v1/chat/completions",
         method="POST",
         payload=payload,
-        headers={"Authorization": f"Bearer {master_key(paths)}"},
+        headers={"Authorization": f"Bearer {_credential(endpoints, paths, credential).value}"},
         timeout=timeout,
     )
     return response, round((time.perf_counter() - started) * 1000, 2)
@@ -180,5 +203,49 @@ def endpoint_health(endpoints: ServiceEndpoints, paths: RuntimePaths) -> dict[st
             result[name] = {"ready": True, "detail": detail[:80] or "ready"}
         except ModelDockError as exc:
             result[name] = {"ready": False, "detail": str(exc)}
-    result["credentials"] = {"configured": bool(runtime_env(paths).get("LITELLM_MASTER_KEY"))}
+    result["credentials"] = credential_metadata(
+        paths,
+        api_key_env=endpoints.api_key_env,
+        api_key_file=endpoints.api_key_file,
+    )
+    return result
+
+
+def auth_status(endpoints: ServiceEndpoints, paths: RuntimePaths, timeout: float = 10) -> dict[str, Any]:
+    credential = None
+    try:
+        credential = discover_api_key(
+            paths,
+            api_key_env=endpoints.api_key_env,
+            api_key_file=endpoints.api_key_file,
+        )
+    except ModelDockError as exc:
+        credential_error = str(exc)
+    else:
+        credential_error = None
+    metadata = credential.metadata() if credential is not None else {
+        "configured": False,
+        "redacted": True,
+        "reason": credential_error,
+    }
+    result: dict[str, Any] = {
+        "endpoint": f"{endpoints.litellm}/v1/models",
+        "credentials": metadata,
+        "management": management_metadata(paths, credential),
+        "authenticated": False,
+    }
+    if credential is None:
+        result["status"] = "missing"
+        result["action"] = (
+            "provide an existing key with --api-key-env NAME or --api-key-file PATH; "
+            "ModelDock will not guess, rotate, or replace it"
+        )
+        return result
+    try:
+        models = lite_models(endpoints, paths, timeout=timeout, credential=credential)
+    except ModelDockError as exc:
+        result["status"] = "rejected" if "HTTP 401" in str(exc) or "HTTP 403" in str(exc) else "unavailable"
+        result["error"] = str(exc)
+        return result
+    result.update({"status": "authenticated", "authenticated": True, "model_count": len(models)})
     return result

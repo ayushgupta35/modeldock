@@ -72,6 +72,20 @@ OpenCode and Hermes are merged additively with backups; Claude Code and Cline
 receive honest manual instructions where their settings are environment- or
 secret-store-backed.
 
+For an existing LiteLLM proxy with a pre-minted key, inspect first and pass the
+controlled source explicitly:
+
+```bash
+modeldock auth status
+modeldock setup --dry-run --litellm-api-key-env EXISTING_LITELLM_KEY
+modeldock setup --yes --litellm-api-key-file ~/.config/modeldock/litellm.key
+```
+
+ModelDock never derives a key from a hash, prints a key, copies it into client
+config, or replaces an external secret. Partial installations are supported;
+`modeldock setup --components opencode,hermes` applies only those additive
+client changes.
+
 ## Measured results
 
 ### Five-fixture context benchmark
@@ -118,6 +132,8 @@ methodology with `scripts/evaluate-adaptive.py`; see
 | Goal | Command |
 |---|---|
 | Check the stack | `modeldock doctor` · `modeldock status` |
+| Check LiteLLM auth | `modeldock auth status` |
+| Store a validated key | `modeldock auth set --key-env EXISTING_LITELLM_KEY` |
 | Browse models | `modeldock models --all` · `modeldock models --local` |
 | Add a source | `modeldock model add ollama:<tag>` |
 | Test a route | `modeldock model test auto` · `modeldock eval auto` |
