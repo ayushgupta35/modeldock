@@ -27,6 +27,8 @@ scan "$home_pattern" "current home path"
 scan 'LITELLM_MASTER_KEY=sk-[^[:space:]]+' "master key"
 scan 'DATABASE_URL=postgres(ql)?://[^[:space:]]+@' "database credentials"
 scan 'OPENROUTER_API_KEY=sk-or-[^[:space:]]+' "OpenRouter key"
+scan '(GEMINI|GEMENI)_API_KEY=AIza[^[:space:]]+' "Gemini API key"
+scan 'AIzaSy[0-9A-Za-z_-]{20,}' "Google API key"
 scan '/Users/[[:alnum:]_.-]+' "machine-specific macOS home path"
 scan 'curl[^[:cntrl:]]*LITELLM_MASTER_KEY' "master key passed as a curl argument"
 

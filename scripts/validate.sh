@@ -24,6 +24,7 @@ required=(
   docs/testing.md
   docs/lite-cli.md
   docs/openrouter.md
+  docs/gemini.md
   docs/cline.md
   docs/opencode.md
   docs/claude-code.md
@@ -47,6 +48,7 @@ required=(
   scripts/uninstall-wrappers.sh
   scripts/set-active-model.sh
   scripts/configure-openrouter.sh
+  scripts/configure-gemini.sh
   scripts/check-secrets.sh
   scripts/evaluate-modeldock.py
   scripts/test-cli-live.sh
@@ -114,6 +116,7 @@ grep -q 'docs/cli.md' "$ROOT/README.md"
 grep -q 'docs/installation.md' "$ROOT/README.md"
 grep -q 'docs/testing.md' "$ROOT/README.md"
 grep -q 'docs/openrouter.md' "$ROOT/README.md"
+grep -q 'docs/gemini.md' "$ROOT/README.md"
 grep -q 'docs/lite-cli.md' "$ROOT/README.md"
 grep -q 'docs/discoverability.md' "$ROOT/README.md"
 grep -q 'docs/release.md' "$ROOT/README.md"
@@ -143,6 +146,8 @@ grep -q 'GPT-OSS 120B' "$ROOT/config/config.example.yaml"
 grep -q 'Gemini Hydrogen' "$ROOT/docs/openrouter.md"
 grep -q 'litellm_credential_name' "$ROOT/scripts/configure-openrouter.sh"
 grep -q '"discoverable": True' "$ROOT/scripts/configure-openrouter.sh"
+grep -q 'litellm_credential_name' "$ROOT/scripts/configure-gemini.sh"
+grep -q '"discoverable": True' "$ROOT/scripts/configure-gemini.sh"
 grep -q 'qwen2.5-coder:3b' "$ROOT/config/config.example.yaml"
 grep -q 'cache_read_input_token_cost: 0' "$ROOT/config/config.example.yaml"
 grep -q 'https://openrouter.ai/api/v1/models' "$ROOT/config/config.example.yaml"

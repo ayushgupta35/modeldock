@@ -15,6 +15,7 @@ from adaptive_policy import (  # noqa: E402
     HardwareSnapshot,
     PrefixCache,
     ResidencySnapshot,
+    catalog_from_config,
 )
 
 
@@ -141,6 +142,65 @@ model_list:
         with patch.dict(os.environ, {"LITELLM_ADAPTIVE_UNLOAD_ON_PRESSURE": "1"}, clear=False):
             plan = self.policy().prewarm_plan("qwen2.5-coder:3b")
         self.assertEqual(plan["action"], "unload")
+
+    def test_catalog_from_config_classifies_gemini_as_cloud(self):
+        self.config.write_text(
+            """\
+model_list:
+  - model_name: Qwen 2.5 Coder 3B
+    litellm_params:
+      model: ollama_chat/qwen2.5-coder:3b
+  - model_name: Gemini 4 Hydrogen
+    litellm_params:
+      model: gemini/gemini-4-hydrogen
+""",
+            encoding="utf-8",
+        )
+        catalog = catalog_from_config(self.config)
+        self.assertEqual(catalog.get("Qwen 2.5 Coder 3B"), "local")
+        self.assertEqual(catalog.get("Gemini 4 Hydrogen"), "cloud")
+
+    def test_tool_heavy_request_routes_to_cloud_under_normal_memory(self):
+        self.hardware = HardwareSnapshot(16 * 1024**3, 8 * 1024**3, "normal", "test")
+        tools = [
+            {"type": "function", "function": {"name": f"tool_{i}", "parameters": {"type": "object"}}}
+            for i in range(6)
+        ]
+        request = {
+            "model": "auto",
+            "adaptive_privacy": "standard",
+            "messages": [{"role": "user", "content": "show me overall project structure"}],
+            "tools": tools,
+        }
+        with patch.dict(os.environ, {"LITELLM_ADAPTIVE_ALLOW_CLOUD": "1"}, clear=False):
+            decision = self.policy().decide(request)
+        self.assertEqual(decision.model, "Amazon Ergo")
+        self.assertEqual(decision.route_kind, "cloud")
+        self.assertIn("tool-heavy", " ".join(decision.reason))
+
+    def test_simple_no_tool_request_stays_local_even_when_cloud_allowed(self):
+        self.hardware = HardwareSnapshot(16 * 1024**3, 8 * 1024**3, "normal", "test")
+        request = {
+            "model": "auto",
+            "adaptive_privacy": "standard",
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        with patch.dict(os.environ, {"LITELLM_ADAPTIVE_ALLOW_CLOUD": "1"}, clear=False):
+            decision = self.policy().decide(request)
+        self.assertNotEqual(decision.route_kind, "cloud")
+
+    def test_large_prompt_exceeding_local_ctx_routes_to_cloud(self):
+        self.hardware = HardwareSnapshot(16 * 1024**3, 8 * 1024**3, "normal", "test")
+        request = {
+            "model": "auto",
+            "adaptive_privacy": "standard",
+            "messages": [{"role": "user", "content": "x" * 24000}],
+        }
+        with patch.dict(os.environ, {"LITELLM_ADAPTIVE_ALLOW_CLOUD": "1"}, clear=False):
+            decision = self.policy().decide(request)
+        self.assertEqual(decision.model, "Amazon Ergo")
+        self.assertEqual(decision.route_kind, "cloud")
+        self.assertIn("context budget", " ".join(decision.reason))
 
 
 if __name__ == "__main__":

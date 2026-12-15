@@ -126,9 +126,9 @@ runs are idempotent. Claude Code receives an additive supported settings/env
 configuration with a runtime key helper. Cline receives a non-secret handoff;
 its API key still requires one-time entry in VS Code SecretStorage.
 
-`config litellm` is also additive. It registers the adaptive pre-call hook and
-a namespaced `modeldock-auto` alias only when the existing `auto` deployment
-is present. Existing LiteLLM model lists, routers, callbacks, database,
+`config litellm` is also additive. It registers the adaptive pre-call hook
+directly against the existing `auto` deployment (without duplicating `auto`
+into a second alias). Existing LiteLLM model lists, routers, callbacks, database,
 logging, credentials, and observability settings are never replaced. A
 missing or conflicting required shape fails clearly; use `--dry-run` first.
 

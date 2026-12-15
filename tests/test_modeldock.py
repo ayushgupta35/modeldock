@@ -424,7 +424,8 @@ litellm_settings:
         self.assertEqual(first["litellm_settings"]["callbacks"][0], "existing.callback")
         self.assertIn("adaptive_policy.proxy_handler_instance", first["litellm_settings"]["callbacks"])
         self.assertTrue(any(item["model_name"] == "customer-model" for item in first["model_list"]))
-        self.assertTrue(any(item["model_name"] == "modeldock-auto" for item in first["model_list"]))
+        self.assertTrue(any(item["model_name"] == "auto" for item in first["model_list"]))
+        self.assertFalse(any(item["model_name"] == "modeldock-auto" for item in first["model_list"]))
         self.assertTrue(config_path.with_name("config.yaml.bak").exists())
         self.assertEqual(main(args), 0)
         self.assertEqual(yaml.safe_load(config_path.read_text(encoding="utf-8")), first)
@@ -439,7 +440,7 @@ litellm_settings:
         config_path.write_text("model_list: []\n", encoding="utf-8")
         self.assertEqual(main(["config", "litellm", "--path", str(config_path)]), 2)
 
-    def test_litellm_conflicting_alias_is_not_overwritten(self):
+    def test_litellm_config_does_not_duplicate_auto_router(self):
         config_path = self.paths.root / "config.yaml"
         config_path.write_text(
             """
@@ -447,14 +448,15 @@ model_list:
   - model_name: auto
     litellm_params:
       model: ollama_chat/example
-  - model_name: modeldock-auto
-    litellm_params:
-      model: openai/other
 """.lstrip(),
             encoding="utf-8",
         )
-        self.assertEqual(main(["config", "litellm", "--path", str(config_path)]), 2)
-        self.assertIn("openai/other", config_path.read_text(encoding="utf-8"))
+        self.assertEqual(main(["config", "litellm", "--path", str(config_path)]), 0)
+        import yaml
+
+        updated = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        self.assertEqual([item["model_name"] for item in updated["model_list"]], ["auto"])
+        self.assertIn("adaptive_policy.proxy_handler_instance", updated["litellm_settings"]["callbacks"])
 
     def test_catalog_rows_deduplicate_and_preserve_unknown_source(self):
         rows = catalog_rows(
@@ -612,8 +614,12 @@ model_list:
     def test_config_all_reports_manual_and_missing_litellm_without_failing(self):
         opencode_path = self.paths.root / "opencode.json"
         hermes_path = self.paths.root / "hermes.yaml"
+        home = Path(self.tempdir.name) / "home"
+        home.mkdir()
         output = StringIO()
-        with redirect_stdout(output):
+        with patch("modeldock.onboarding.Path.home", return_value=home), patch(
+            "modeldock.onboarding.CLAUDE_SETTINGS", home / ".claude" / "settings.json"
+        ), redirect_stdout(output):
             result = main(
                 [
                     "--runtime-dir",
@@ -630,13 +636,36 @@ model_list:
             )
         self.assertEqual(result, 0)
         rendered = output.getvalue()
-        self.assertIn("MANUAL", rendered)
         self.assertIn("Claude Code", rendered)
         self.assertIn("Cline", rendered)
         self.assertIn("BLOCKED", rendered)
+        self.assertIn("manual setup for cline", rendered)
         self.assertIn("modeldock setup --dry-run", rendered)
         self.assertTrue(opencode_path.exists())
         self.assertTrue(hermes_path.exists())
+
+    def test_cline_is_manual_when_extension_installed(self):
+        home = Path(self.tempdir.name) / "home"
+        extension = home / ".vscode" / "extensions" / "saoudrizwan.claude-dev-1.0.0"
+        extension.mkdir(parents=True)
+        (extension / "package.json").write_text(
+            json.dumps({"version": "1.0.0", "contributes": {"configuration": {"properties": {}}}}),
+            encoding="utf-8",
+        )
+        output = StringIO()
+        with patch("modeldock.onboarding.Path.home", return_value=home), redirect_stdout(output):
+            main(
+                [
+                    "--runtime-dir",
+                    str(self.paths.root),
+                    "--config",
+                    str(self.paths.root / "missing.yaml"),
+                    "config",
+                    "cline",
+                    "--dry-run",
+                ]
+            )
+        self.assertIn("MANUAL", output.getvalue())
 
     def test_config_all_json_uses_component_statuses(self):
         output = StringIO()

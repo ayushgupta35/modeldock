@@ -191,7 +191,7 @@ Read [SECURITY.md](SECURITY.md) before exposing services beyond loopback.
 - [adaptive policy](docs/adaptive.md) · [evaluation methodology](docs/evaluation.md) · [architecture](docs/architecture.md)
 - [prewarming](docs/prewarm.md) · [testing](docs/testing.md) · [retention](docs/retention.md)
 - [OpenCode](docs/opencode.md) · [Hermes](docs/hermes.md) · [Claude Code](docs/claude-code.md) · [Cline](docs/cline.md)
-- [optional cloud routing](docs/openrouter.md) · [Lite CLI](docs/lite-cli.md) · [discoverability](docs/discoverability.md)
+- [optional cloud routing (OpenRouter)](docs/openrouter.md) · [Gemini](docs/gemini.md) · [Lite CLI](docs/lite-cli.md) · [discoverability](docs/discoverability.md)
 - [release checklist](docs/release.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
 
 ## Development

@@ -4,15 +4,16 @@
 flowchart LR
     CLI[ModelDock CLI] -->|inspect + mutate runtime state| S[(Ignored runtime state)]
     Cline[Cline / VS Code] -->|OpenAI-compatible /v1| L[LiteLLM]
+    Copilot[GitHub Copilot] -->|OpenAI-compatible /v1| L
     OpenCode[OpenCode] -->|OpenAI-compatible /v1| L
     Hermes[Hermes] -->|OpenAI-compatible /v1| L
     Claude[Claude Code] -->|Anthropic Messages| L
     Lite[Lite CLI / Codex] -->|authenticated API| L
-    A[Adaptive policy hook] -. route + context shaping .-> L
+    A[Adaptive policy hook] -. pre-call optimization + capability routing .-> L
     W[client wrappers] -->|service checks + prewarm| L
     L -->|ollama_chat| O[Ollama]
     O --> M[Selected local model]
-    L -. optional complexity routing .-> R[OpenRouter]
+    L -. optional cloud routing .-> R[OpenRouter / Gemini]
     L -->|usage records| P[(PostgreSQL)]
     D[launchd] --> L
     D --> O
@@ -36,20 +37,24 @@ onboarding replaces that single route with LiteLLM's heuristic complexity
 router. Additional user-selected local models can be registered in ignored runtime
 configuration without changing the public `auto` contract.
 
-The optional adaptive policy hook runs before the provider call. It may
-preserve `auto`, select a configured safe alias under memory pressure, stabilize
-reusable prefixes, and compact stale context. It does not collect usage
-metrics or replace LiteLLM's token/cost observability. See
-[adaptive.md](adaptive.md).
+The optional adaptive policy hook runs in LiteLLM's `async_pre_call_hook` before
+provider execution. It stabilizes reusable prefixes, deduplicates tool outputs
+and schemas, compacts stale context within a local or cloud token budget, and
+can pre-select a capable local or cloud deployment (based on tool count,
+context size, complexity, privacy, and memory pressure) while LiteLLM executes
+the provider call, fallback chain, authentication, retries, and exact
+token/cost accounting. See [adaptive.md](adaptive.md).
 
-- simple and medium requests use the local deployment;
-- complex and reasoning requests use the configured local/cloud pool;
+- simple no-tool requests use the local deployment;
+- tool-heavy, oversized-context, complex, and reasoning requests use the
+  configured cloud pool when `LITELLM_ADAPTIVE_ALLOW_CLOUD=1` (otherwise local);
 - classifier failures default to local;
-- cloud failures fall back to local.
+- cloud failures fall back to another configured cloud model (when chained) and
+  finally to local.
 
-The five friendly cloud aliases remain independently callable after
-onboarding. Their OpenRouter credential stays in LiteLLM's credential store.
-Local Ollama deployments use zero local pricing.
+The explicit OpenRouter and Gemini cloud aliases remain independently callable
+after onboarding. Their credentials (`OpenRouter`, `Gemini`) stay in LiteLLM's
+credential store. Local Ollama deployments use zero local pricing.
 
 ## Runtime boundaries
 

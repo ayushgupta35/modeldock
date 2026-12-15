@@ -7,20 +7,33 @@ duplicate metrics, or persist request/response bodies.
 
 ## What it does
 
-### Hardware-aware routing
+### Hardware- and capability-aware routing
 
 The pre-call hook reads macOS memory availability and pressure, the current
-Ollama `/api/ps` residency list, and a lightweight request profile:
+Ollama `/api/ps` residency list, model context metadata from `config.yaml`, and
+a lightweight request profile:
 
-- short conversational requests are `simple`;
+- short conversational no-tool requests are `simple` and stay on the local
+  Ollama deployment;
 - longer, code-heavy, tool-heavy, or multi-step requests are `medium` or
   `complex`;
 - `adaptive_privacy=local` prevents this layer from selecting a cloud alias;
-- under critical memory pressure, complex requests use a configured cloud alias
-  only when cloud routing is explicitly allowed; otherwise the local fallback
-  is retained;
-- when no safe alternative is registered, the request remains `auto` and
-  LiteLLM's normal router is unchanged.
+- when `LITELLM_ADAPTIVE_ALLOW_CLOUD=1`, requests with heavy tool schemas
+  (`>= LITELLM_ADAPTIVE_CLOUD_TOOL_THRESHOLD`, default `4`), estimated
+  prompt+tool tokens exceeding the local model's safe context budget (`55%` of
+  `num_ctx`), or `complex` classification route to a configured tool-capable
+  cloud alias (`LITELLM_ADAPTIVE_CLOUD_MODEL` / `LITELLM_ADAPTIVE_REASONING_MODEL`);
+- under critical memory pressure, complex/tool-heavy/oversized requests use a
+  configured cloud alias only when cloud routing is explicitly allowed;
+  otherwise the local fallback is retained;
+- when cloud is disallowed and tools are present, the hook prefers a larger
+  local model over a small 3B local model if one is registered;
+- when no override applies, the request remains `auto` and LiteLLM's
+  `complexity_router` decides the target model.
+
+Cloud routes use `LITELLM_ADAPTIVE_CLOUD_CONTEXT_TOKENS` (default `65536`) so
+prefix normalization and duplicate tool/message removal still run without
+truncating cloud-sized contexts down to local `num_ctx` limits.
 
 The decision is explainable without exposing prompt content. Set
 `LITELLM_ADAPTIVE_EXPLAIN=1` for a concise local stderr line, or inspect a

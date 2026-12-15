@@ -132,13 +132,13 @@ class LiteLLMConfig:
         return []
 
     def configure_modeldock(self, *, dry_run: bool = False) -> dict[str, Any]:
-        """Add ModelDock's hook and a namespaced alias without replacing LiteLLM state."""
+        """Add ModelDock's adaptive hook without replacing LiteLLM state or duplicating auto."""
         if not self.path.exists() and dry_run:
             return {
                 "client": "litellm",
                 "status": "blocked",
                 "path": str(self.path),
-                "changed": ["litellm_settings.callbacks", "model_list.modeldock-auto"],
+                "changed": ["litellm_settings.callbacks"],
                 "written": False,
                 "dry_run": True,
                 "preserved_unrelated_config": True,
@@ -165,22 +165,8 @@ class LiteLLMConfig:
         )
         if auto is None or not isinstance(auto.get("litellm_params"), dict):
             raise ModelDockError(
-                "cannot add the ModelDock LiteLLM alias because the existing auto deployment is missing"
+                "cannot attach ModelDock adaptive hook because the existing auto deployment is missing"
             )
-        alias_names = {"modeldock-auto", "modeldock/auto"}
-        existing_alias = next(
-            (row for row in rows if isinstance(row, dict) and row.get("model_name") in alias_names),
-            None,
-        )
-        if existing_alias is not None:
-            if existing_alias.get("litellm_params") != auto.get("litellm_params"):
-                raise ModelDockError(
-                    "LiteLLM modeldock-auto already exists with different settings; refusing to overwrite it"
-                )
-        else:
-            alias = copy.deepcopy(auto)
-            alias["model_name"] = "modeldock-auto"
-            rows.append(alias)
 
         changed = self._changed_paths(before, value)
         if changed and not dry_run:
@@ -199,7 +185,7 @@ class LiteLLMConfig:
             "dry_run": dry_run,
             "preserved_unrelated_config": True,
             "callback": callback,
-            "model_alias": "modeldock-auto",
+            "model_alias": "auto",
         }
 
     def register(self, name: str, provider_model: str, *, api_base: str | None = None, num_ctx: int = 8192) -> bool:

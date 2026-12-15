@@ -403,8 +403,8 @@ def probe_residency(base_url: str = "http://127.0.0.1:11434") -> ResidencySnapsh
     return ResidencySnapshot(names, "ollama /api/ps")
 
 
-def catalog_from_config(path: str | Path | None) -> dict[str, str]:
-    """Return public model names and their provider kind without PyYAML."""
+def catalog_metadata_from_config(path: str | Path | None) -> dict[str, dict[str, Any]]:
+    """Return public model names and their provider/capability metadata without PyYAML."""
 
     if not path:
         return {}
@@ -412,22 +412,52 @@ def catalog_from_config(path: str | Path | None) -> dict[str, str]:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
     except OSError:
         return {}
-    catalog: dict[str, str] = {}
+    metadata: dict[str, dict[str, Any]] = {}
     current: str | None = None
     for line in lines:
         match = re.match(r"\s*-\s+model_name:\s*(.+?)\s*$", line)
         if match:
             current = match.group(1).strip().strip("'\"")
             continue
-        if current and re.search(r"\bmodel:\s*ollama_chat/", line):
-            catalog[current] = "local"
-            continue
-        if current and re.search(r"\bmodel:\s*openrouter/", line):
-            catalog[current] = "cloud"
-            continue
+        if current:
+            model_match = re.search(r"\bmodel:\s*([^\s#]+)", line)
+            if model_match:
+                target = model_match.group(1).strip().strip("'\"")
+                if target.startswith("ollama_chat/"):
+                    metadata[current] = {
+                        "kind": "local",
+                        "target": target,
+                        "num_ctx": 8192,
+                        "small_local": bool(re.search(r"(?:^|[:\-_])(?:0\.5|1|1\.5|2|3|4)b(?:\b|$)", target, re.I)),
+                    }
+                    continue
+                if re.match(r"^(?:openrouter|gemini|anthropic|openai|deepseek|groq|together|vertex|bedrock)/", target):
+                    metadata[current] = {
+                        "kind": "cloud",
+                        "target": target,
+                        "num_ctx": 128000,
+                        "small_local": False,
+                    }
+                    continue
+            ctx_match = re.search(r"\bnum_ctx:\s*(\d+)", line)
+            if ctx_match and current in metadata:
+                metadata[current]["num_ctx"] = int(ctx_match.group(1))
+                continue
         if line and not line.startswith((" ", "\t", "#", "-")):
             current = None
-    return catalog
+    return metadata
+
+
+def catalog_from_config(path: str | Path | None) -> dict[str, str]:
+    """Return public model names and their provider kind without PyYAML."""
+
+    return {name: str(info["kind"]) for name, info in catalog_metadata_from_config(path).items()}
+
+
+def _estimate_request_tokens(messages: list[Mapping[str, Any]], tools: list[Mapping[str, Any]]) -> int:
+    message_chars = len(_messages_text(messages))
+    tool_chars = sum(len(json.dumps(tool, sort_keys=True, ensure_ascii=False)) for tool in tools)
+    return max(1, (message_chars + tool_chars + 3) // 4)
 
 
 def classify_request(messages: list[Mapping[str, Any]], tools: list[Mapping[str, Any]], privacy: str) -> RequestProfile:
@@ -468,7 +498,8 @@ class AdaptivePolicy:
         self.residency_probe = residency_probe or (
             lambda: probe_residency(os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434"))
         )
-        self.catalog = catalog_from_config(self.config_path)
+        self.catalog_meta = catalog_metadata_from_config(self.config_path)
+        self.catalog = {name: str(info["kind"]) for name, info in self.catalog_meta.items()}
         self.cache = cache or PrefixCache(
             mode=os.environ.get("LITELLM_ADAPTIVE_CACHE_MODE", "memory").lower(),
             ttl_seconds=_int_env("LITELLM_ADAPTIVE_CACHE_TTL_SECONDS", 1800),
@@ -476,16 +507,34 @@ class AdaptivePolicy:
         )
         self.policy_version = os.environ.get("LITELLM_ADAPTIVE_POLICY_VERSION", "1")
 
-    def _local_model(self) -> str:
+    def _local_model(self, *, prefer_larger: bool = False) -> str:
         configured = os.environ.get("LITELLM_ADAPTIVE_LOCAL_MODEL", "").strip()
-        if configured and configured in self.catalog and self.catalog[configured] == "local":
+        if not prefer_larger and configured and configured in self.catalog and self.catalog[configured] == "local":
             return configured
+        if prefer_larger:
+            for name, info in self.catalog_meta.items():
+                if info.get("kind") == "local" and name != "auto" and not info.get("small_local"):
+                    return name
         for name, kind in self.catalog.items():
             if kind == "local" and name != "auto":
                 return name
         return "auto"
 
-    def _cloud_model(self) -> str:
+    def _local_ctx(self, model_name: str) -> int:
+        info = self.catalog_meta.get(model_name)
+        if info and isinstance(info.get("num_ctx"), int):
+            return int(info["num_ctx"])
+        return _int_env("LITELLM_ADAPTIVE_CONTEXT_TOKENS", 8192)
+
+    def _cloud_model(self, *, reasoning: bool = False) -> str:
+        if reasoning:
+            configured_reasoning = os.environ.get("LITELLM_ADAPTIVE_REASONING_MODEL", "").strip()
+            if (
+                configured_reasoning
+                and configured_reasoning in self.catalog
+                and self.catalog[configured_reasoning] == "cloud"
+            ):
+                return configured_reasoning
         configured = os.environ.get("LITELLM_ADAPTIVE_CLOUD_MODEL", "").strip()
         if configured and configured in self.catalog and self.catalog[configured] == "cloud":
             return configured
@@ -523,24 +572,43 @@ class AdaptivePolicy:
 
         if original_model == "auto" and _truthy(os.environ.get("LITELLM_ADAPTIVE_ENABLED"), True):
             local = self._local_model()
-            cloud = self._cloud_model()
+            local_for_tools = self._local_model(prefer_larger=True)
+            cloud = self._cloud_model(reasoning=profile.score >= 3)
             allow_cloud = privacy in {"cloud", "standard"} and _truthy(
                 os.environ.get("LITELLM_ADAPTIVE_ALLOW_CLOUD"), False
             )
             local_tag = os.environ.get("OLLAMA_MODEL", "")
             local_resident = bool(local_tag and residency.contains(local_tag))
+            total_tokens = _estimate_request_tokens(messages, tools)
+            local_safe_tokens = int(self._local_ctx(local) * 0.55)
+            cloud_tool_threshold = _int_env("LITELLM_ADAPTIVE_CLOUD_TOOL_THRESHOLD", 4)
+            needs_heavy_tools = len(tools) >= cloud_tool_threshold
+            exceeds_local_ctx = total_tokens > local_safe_tokens
+
             if hardware.pressure == "critical":
                 reasons.append("critical memory pressure")
-                if allow_cloud and cloud and profile.score >= 2:
+                if allow_cloud and cloud and (profile.score >= 2 or needs_heavy_tools or exceeds_local_ctx):
                     selected, route_kind = cloud, "cloud"
                     reasons.append("complex request moved to configured cloud fallback")
                 else:
                     selected, route_kind = local, "local"
                     reasons.append("cloud disallowed or unavailable; kept local fallback")
+            elif allow_cloud and cloud and needs_heavy_tools:
+                selected, route_kind = cloud, "cloud"
+                reasons.append(f"tool-heavy request ({len(tools)} tools) routed to tool-capable cloud model")
+            elif allow_cloud and cloud and exceeds_local_ctx:
+                selected, route_kind = cloud, "cloud"
+                reasons.append(f"prompt (~{total_tokens} tokens) exceeds local context budget")
             elif hardware.pressure == "elevated" and profile.score >= 2 and allow_cloud and cloud:
                 selected, route_kind = cloud, "cloud"
                 reasons.append("elevated memory pressure on a complex request")
-            elif local_resident and profile.score <= 1 and local != "auto":
+            elif allow_cloud and cloud and profile.score >= 2:
+                selected, route_kind = cloud, "cloud"
+                reasons.append("complex request routed to capable cloud model")
+            elif len(tools) > 0 and local_for_tools != local and local_for_tools != "auto":
+                selected, route_kind = local_for_tools, "local"
+                reasons.append("tool request routed to larger local model")
+            elif local_resident and profile.score <= 1 and len(tools) == 0 and local != "auto":
                 selected, route_kind = local, "local"
                 reasons.append("resident local deployment avoids an unnecessary router hop")
             else:
@@ -571,12 +639,14 @@ class AdaptivePolicy:
             tools,
             self.policy_version,
         )
-        optimizer = ContextOptimizer(
-            _int_env(
+        if decision.route_kind == "cloud":
+            context_budget = _int_env("LITELLM_ADAPTIVE_CLOUD_CONTEXT_TOKENS", 65536)
+        else:
+            context_budget = _int_env(
                 "LITELLM_ADAPTIVE_CONTEXT_TOKENS",
                 8192 if decision.profile.complexity != "simple" else 4096,
             )
-        )
+        optimizer = ContextOptimizer(context_budget)
         compacted_messages, compacted = optimizer.compact(messages)
         if normalized_system:
             system_indexes = [

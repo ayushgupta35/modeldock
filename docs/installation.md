@@ -153,9 +153,8 @@ Individual commands are `modeldock config opencode`, `hermes`, `claude`,
 `cline`, and `litellm`; the canonical namespace is
 `modeldock client configure <client>`. OpenCode updates only its LiteLLM
 provider/default. Hermes adds a named `custom:ModelDock` provider and selects
-`auto`, while preserving existing YAML sections. LiteLLM adds only the
-adaptive callback and `modeldock-auto` alias when a valid `auto` deployment
-exists. Existing providers, model lists, routers, callbacks, database/logging
+`auto`, while preserving existing YAML sections. LiteLLM adds only the adaptive callback when a valid `auto` deployment
+exists (never duplicating `auto`). Existing providers, model lists, routers, callbacks, database/logging
 settings, credentials, skills, MCPs, and unknown fields remain in place.
 Writes are atomic and retain a `.bak` backup; changed paths are reported and
 secret values are never printed.

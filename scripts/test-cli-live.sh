@@ -121,7 +121,7 @@ env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" catalog sync 
 test -f "$fixture_runtime/opencode.json"
 test -f "$fixture_runtime/hermes.yaml"
 grep -q 'adaptive_policy.proxy_handler_instance' "$fixture_runtime/config.yaml"
-grep -q 'modeldock-auto' "$fixture_runtime/config.yaml"
+! grep -q 'modeldock-auto' "$fixture_runtime/config.yaml"
 env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --runtime-dir "$fixture_runtime" --ollama-url http://127.0.0.1:9 --litellm-url http://127.0.0.1:9 --json route add fixture --skip-test >/dev/null
 env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --runtime-dir "$fixture_runtime" --ollama-url http://127.0.0.1:9 --litellm-url http://127.0.0.1:9 --json route add fixture --skip-test >/dev/null
 env LITELLM_CONFIG="$fixture_runtime/config.yaml" "$MODELDOCK_BIN" --runtime-dir "$fixture_runtime" --ollama-url http://127.0.0.1:9 --litellm-url http://127.0.0.1:9 --json route use fixture >/dev/null
